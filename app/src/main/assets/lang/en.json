@@ -1,0 +1,20 @@
+{
+  "app.title": "Gladiators of Kalevala",
+  "app.subtitle": "Epic WeGo Tactical Arena",
+  "ui.ready": "READY",
+  "ui.resolving": "RESOLVING...",
+  "ui.turn": "Turn {turn}",
+  "ui.mode_1v1": "1v1 Duel",
+  "ui.mode_3v3": "3v3 Clash",
+  "ui.start_battle": "ENTER THE ARENA",
+  "ui.victory": "VICTORY!",
+  "ui.defeat": "DEFEAT",
+  "ui.draw": "DRAW",
+  "ui.rematch": "Rematch",
+  "ui.change_setup": "Change Squad",
+  "ui.battle_log": "Battle Log",
+  "ui.drag_hint": "Drag your gladiator to plot path • Tap enemy to target",
+  "ui.clear_move": "Clear Move",
+  "ui.camera_behind": "Behind",
+  "ui.camera_overhead": "Top"
+}
