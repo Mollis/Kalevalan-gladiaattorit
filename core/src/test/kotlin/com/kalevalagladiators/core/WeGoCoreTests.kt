@@ -8,12 +8,17 @@ import com.kalevalagladiators.core.grid.GridMath
 import com.kalevalagladiators.core.grid.SubCell
 import com.kalevalagladiators.core.los.LineOfSight
 import com.kalevalagladiators.core.model.AbilityId
+import com.kalevalagladiators.core.model.ArmorWeight
 import com.kalevalagladiators.core.model.BattleEvent
 import com.kalevalagladiators.core.model.BattleState
 import com.kalevalagladiators.core.model.ClassId
 import com.kalevalagladiators.core.model.DefaultContentRegistry
+import com.kalevalagladiators.core.model.EquipSlot
+import com.kalevalagladiators.core.model.EquipmentLoadout
 import com.kalevalagladiators.core.model.GladiatorFactory
 import com.kalevalagladiators.core.model.GladiatorOrder
+import com.kalevalagladiators.core.model.ItemCatalog
+import com.kalevalagladiators.core.model.ItemTier
 import com.kalevalagladiators.core.model.RaceId
 import com.kalevalagladiators.core.model.TeamSide
 import com.kalevalagladiators.core.model.TurnOrders
@@ -42,8 +47,8 @@ class WeGoCoreTests {
 
     @Test
     fun `multi-ray LoS detects clear sight, partial pillar cover, and full block`() {
-        // Clear line in open center
-        val clear = LineOfSight.evaluate(SubCell(21, 30), SubCell(21, 15), arena, config)
+        // Clear line in open center (20x20 => 60x60 sub-grid)
+        val clear = LineOfSight.evaluate(SubCell(30, 48), SubCell(30, 38), arena, config)
         assertEquals(1.0f, clear.visibilityRatio, 0.01f)
         assertTrue(clear.hasLineOfSight)
 
@@ -172,8 +177,65 @@ class WeGoCoreTests {
         }
 
         assertTrue("Battle should have progressed past Turn 1", state.turnNumber > 1 || state.status != com.kalevalagladiators.core.model.BattleStatus.PLANNING)
-        // Verify all 12 classes and 6 races exist in registry
+        // Verify all 12 classes (each with 4 skills), 6 races, and 5 20x20 arenas exist
         assertEquals(12, DefaultContentRegistry.classes.size)
+        assertTrue("All 12 classes should have 4 abilities", DefaultContentRegistry.classes.values.all { it.abilityIds.size == 4 })
         assertEquals(6, DefaultContentRegistry.races.size)
+        assertEquals(5, DefaultContentRegistry.arenas.size)
+        assertEquals(20, arena.majorGridWidth)
+        assertEquals(60, config.subGridWidth)
+    }
+
+    @Test
+    fun `ItemCatalog provides 3 armor weights across 5 Kalevala tiers and applies loadout stats`() {
+        val armors = ItemCatalog.allItems.filter { it.slot == EquipSlot.ARMOR }
+        assertEquals("Should have 3 weights x 5 tiers = 15 armors", 15, armors.size)
+        for (w in ArmorWeight.entries) {
+            for (t in ItemTier.entries) {
+                assertTrue("Missing armor for $w $t", armors.any { it.armorWeight == w && it.tier == t })
+            }
+        }
+
+        val loadout = EquipmentLoadout(
+            weaponId = "wpn_birch_rune_staff",  // +10% magic dmg, +4 Väki
+            offhandId = "off_kantele_focus",    // +12% magic dmg, +6 Väki
+            armorId = "armor_heavy_t5",         // Heavy Mahti (+11 Armor, +29 HP)
+            scrollId = "scr_frost_nova"         // Grants Frost Nova AoE
+        )
+        val bare = GladiatorFactory.create("b1", "Väinö", RaceId.WATER_KIN, ClassId.RUNE_SINGER, TeamSide.PLAYER, SubCell(30, 50))
+        val geared = GladiatorFactory.create("g1", "Väinö", RaceId.WATER_KIN, ClassId.RUNE_SINGER, TeamSide.PLAYER, SubCell(30, 50), loadout = loadout)
+
+        assertEquals(bare.baseArmor + 11, geared.baseArmor)
+        assertEquals(1.22f, geared.magicDamageMultiplier, 0.01f)
+        assertTrue("Equipped scroll should grant Frost Nova ability", AbilityId.FROST_SHARD_AOE in geared.abilityIds)
+        assertTrue("Heavy Mahti armor should boost max HP and weight", geared.maxHp > bare.maxHp && geared.weight > bare.weight)
+    }
+
+    @Test
+    fun `AoE fire spell shatters destructible timber cover and frees sub-cells`() {
+        // log_center in Village Ring is at major tile (9,9) => center sub-cell (28,28), destructible with 30 HP
+        val mage = GladiatorFactory.create(
+            "p1", "Ilma", RaceId.WATER_KIN, ClassId.FROST_FIRE_SORCERER, TeamSide.PLAYER, SubCell(28, 36),
+            loadout = EquipmentLoadout(weaponId = "wpn_sampo_scepter")
+        )
+        val foe = GladiatorFactory.create("e1", "Foe", RaceId.KALEVA_HUMAN, ClassId.SHIELDBEARER, TeamSide.ENEMY, SubCell(28, 10))
+        var state = BattleState(arena = arena, gladiators = listOf(mage, foe))
+        val logCenter = SubCell(28, 28)
+        assertTrue("Log center should initially be blocked", logCenter in state.obstacleSubCells())
+
+        // Cast Ilmarinen's Spark twice at the timber log to shatter it
+        var destroyed = false
+        for (turn in 1..2) {
+            val res = resolver.resolve(
+                state = state,
+                playerOrders = TurnOrders(turn, mapOf("p1" to GladiatorOrder("p1", AbilityId.FORGE_FLAME_AOE, targetCell = logCenter))),
+                enemyOrders = TurnOrders(turn, mapOf("e1" to GladiatorOrder("e1"))),
+                rng = SeededRng(turn.toLong() + 50L)
+            )
+            if (res.events.any { it is BattleEvent.ObstacleDestroyed }) destroyed = true
+            state = res.nextState
+        }
+        assertTrue("Destructible timber log should shatter after AoE fire hits", destroyed)
+        assertFalse("Shattered log sub-cells should become walkable", logCenter in state.obstacleSubCells())
     }
 }

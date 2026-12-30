@@ -4,17 +4,17 @@ import kotlinx.serialization.Serializable
 
 /**
  * Central gameplay tuning parameters.
- * Kept in one serializable data class so balance, grid rules, and combat formulas
+ * Kept in one serializable data class so balance, grid rules, economy, and combat formulas
  * are trivial to adjust after playtesting without hunting through engine code.
  */
 @Serializable
 data class GameConfig(
-    // Grid dimensions: 16x16 major tiles, each subdivided 3x3 => 48x48 sub-cells
-    val majorGridWidth: Int = 16,
-    val majorGridHeight: Int = 16,
+    // Grid dimensions: 20x20 major tiles, each subdivided 3x3 => 60x60 sub-cells
+    val majorGridWidth: Int = 20,
+    val majorGridHeight: Int = 20,
     val subCellsPerMajor: Int = 3,
 
-    // World scale in meters (Google Filament)
+    // World scale in meters (Google Filament: 20x20 major tiles => 30m x 30m arena)
     val subCellMeters: Float = 0.5f,
 
     // Minimum empty sub-cells between standard characters (1 empty cell => Chebyshev dist >= 2)
@@ -23,9 +23,9 @@ data class GameConfig(
     // Weapon reach tiers in sub-cells (Chebyshev distance between centers)
     val shortMeleeReachSubCells: Int = 2,      // Adjacent with 1 empty sub-cell buffer
     val long2HMeleeReachSubCells: Int = 4,     // Spears, greatswords, poleaxes
-    val defaultRangedMaxSubCells: Int = 24,    // 8 major tiles
-    val longbowMaxSubCells: Int = 33,          // 11 major tiles
-    val defaultSpellMaxSubCells: Int = 21,     // 7 major tiles
+    val defaultRangedMaxSubCells: Int = 27,    // 9 major tiles
+    val longbowMaxSubCells: Int = 36,          // 12 major tiles
+    val defaultSpellMaxSubCells: Int = 24,     // 8 major tiles
 
     // Line of Sight & Critical "Needle-Eye" rules
     val losSampleRays: Int = 9,
@@ -58,6 +58,13 @@ data class GameConfig(
     val telegraphIntScalePerPoint: Float = 0.045f,
     val telegraphWarnArmorBonus: Int = 2,
     val telegraphWarnDamageReduction: Float = 0.18f,
+
+    // Milestone 2 Economy (initial sandbox values, refined in Milestone 3)
+    val startingGold: Int = 1000,
+    val winReward1v1Gold: Int = 180,
+    val winReward3v3Gold: Int = 320,
+    val lossParticipationGold: Int = 75,
+    val shopSellRatio: Float = 0.50f,
 
     // Campaign / Calendar reference (used in Milestone 3+)
     val biWeeklyCyclesPerYear: Int = 24,

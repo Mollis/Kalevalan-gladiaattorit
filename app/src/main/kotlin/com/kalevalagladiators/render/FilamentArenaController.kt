@@ -49,6 +49,7 @@ data class RenderSnapshot(
     val targetedUnitId: String?,
     val targetedGroundCell: SubCell?,
     val aoeRadiusSubCells: Int,
+    val selectedAbilityRangeSubCells: Int,
     val playerOrders: Map<String, GladiatorOrder>,
     val activeLoS: LoSResult?
 )
@@ -87,6 +88,7 @@ class FilamentArenaController(
     private var indirectLight: IndirectLight? = null
     private val lightEntities = ArrayList<Int>()
     private val staticEntities = ArrayList<Int>()
+    private val obstacleEntities = LinkedHashMap<String, List<Int>>()
 
     // Shared procedural meshes
     private lateinit var unitBoxMesh: FilamentMesh
@@ -113,6 +115,7 @@ class FilamentArenaController(
 
     // Pooled overlay entities (Selection ring, 3x3 subgrid pads, Drag path dots, Destination ring, LoS beam, AoE ring)
     private var selectionRingEntity: Int = 0
+    private var reachRingEntity: Int = 0
     private var targetRingEntity: Int = 0
     private var destRingEntity: Int = 0
     private var aoeRingEntity: Int = 0
@@ -315,6 +318,9 @@ class FilamentArenaController(
         val selMat = materials.createOverlayInstance(0xFFF3CA6E, 0.92f)
         selectionRingEntity = createOverlayEntity(ringMesh, selMat)
 
+        val reachMat = materials.createOverlayInstance(0xFF5CE1E6, 0.36f)
+        reachRingEntity = createOverlayEntity(ringMesh, reachMat)
+
         val tgtMat = materials.createOverlayInstance(0xFFE8564A, 0.92f)
         targetRingEntity = createOverlayEntity(ringMesh, tgtMat)
 
@@ -361,9 +367,11 @@ class FilamentArenaController(
         latestSnapshot = snapshot
 
         if (prevArenaId != snapshot.battleState.arena.id) {
-            rebuildArenaGeometry(snapshot.battleState.arena)
+            rebuildArenaGeometry(snapshot.battleState.arena, snapshot.battleState.config)
             builtArenaId = snapshot.battleState.arena.id
             clearUnitVisuals()
+        } else {
+            syncDestructibleObstacles(snapshot.battleState.arena)
         }
 
         syncUnitVisuals(snapshot.battleState)
@@ -436,24 +444,31 @@ class FilamentArenaController(
         cameraController.applyPreset(next, focusPos)
     }
 
-    private fun rebuildArenaGeometry(arena: ArenaDefinition) {
+    private fun rebuildArenaGeometry(arena: ArenaDefinition, config: com.kalevalagladiators.core.config.GameConfig) {
         for (e in staticEntities) {
             scene.remove(e)
             engine.destroyEntity(e)
             EntityManager.get().destroy(e)
         }
         staticEntities.clear()
+        obstacleEntities.clear()
 
         val tm = engine.transformManager
         val floorMatA = materials.createLitInstance(arena.floorColorHex, roughness = 0.88f, metallic = 0.04f)
         val floorMatB = materials.createLitInstance(arena.altFloorColorHex, roughness = 0.90f, metallic = 0.04f)
         val rimMat = materials.createLitInstance(arena.rimColorHex, roughness = 0.80f, metallic = 0.10f)
 
-        // 16x16 major tiles (each 1.5m x 1.5m centered on arena)
-        for (ty in 0 until 16) {
-            for (tx in 0 until 16) {
-                val wx = (tx - 7.5f) * 1.5f
-                val wz = (ty - 7.5f) * 1.5f
+        val gridW = arena.majorGridWidth
+        val gridH = arena.majorGridHeight
+        val tileM = config.majorTileMeters
+        val halfW = gridW * tileM * 0.5f
+        val halfH = gridH * tileM * 0.5f
+
+        // Dynamic gridW x gridH major tiles (e.g. 20x20 => 30m x 30m)
+        for (ty in 0 until gridH) {
+            for (tx in 0 until gridW) {
+                val wx = (tx + 0.5f) * tileM - halfW
+                val wz = (ty + 0.5f) * tileM - halfH
                 val mat = if ((tx + ty) % 2 == 0) floorMatA else floorMatB
                 val ent = spawnLitEntity(tileMesh, mat, receiveShadows = true, castShadows = false)
                 val xform = FloatArray(16)
@@ -464,12 +479,13 @@ class FilamentArenaController(
             }
         }
 
-        // Arena carved border walls (4 sides around 24m x 24m ring)
+        // Arena carved border walls scaled dynamically to arena size
+        val wallThick = 0.7f
         val wallSpecs = listOf(
-            floatArrayOf(0f, 0f, -12.35f, 25.4f, 0.95f, 0.7f),
-            floatArrayOf(0f, 0f, 12.35f, 25.4f, 0.95f, 0.7f),
-            floatArrayOf(-12.35f, 0f, 0f, 0.7f, 0.95f, 24.0f),
-            floatArrayOf(12.35f, 0f, 0f, 0.7f, 0.95f, 24.0f)
+            floatArrayOf(0f, 0f, -(halfH + wallThick * 0.5f), gridW * tileM + wallThick * 2f, 0.95f, wallThick),
+            floatArrayOf(0f, 0f, +(halfH + wallThick * 0.5f), gridW * tileM + wallThick * 2f, 0.95f, wallThick),
+            floatArrayOf(-(halfW + wallThick * 0.5f), 0f, 0f, wallThick, 0.95f, gridH * tileM),
+            floatArrayOf(+(halfW + wallThick * 0.5f), 0f, 0f, wallThick, 0.95f, gridH * tileM)
         )
         for (s in wallSpecs) {
             val ent = spawnLitEntity(unitBoxMesh, rimMat, receiveShadows = true, castShadows = true)
@@ -479,54 +495,66 @@ class FilamentArenaController(
 
         // 3D Obstacles
         val stoneMat = materials.createLitInstance(0xFF5A6068, roughness = 0.85f, metallic = 0.08f)
-        val timberMat = materials.createLitInstance(0xFF5E412A, roughness = 0.92f, metallic = 0.02f)
-        val iceMat = materials.createLitInstance(0xFF77C8E6, roughness = 0.25f, metallic = 0.15f, emissiveHex = 0xFF3498B8, emissiveIntensity = 0.35f)
-        val ironMat = materials.createLitInstance(0xFF3A414A, roughness = 0.45f, metallic = 0.78f)
+        val timberMat = materials.createLitInstance(0xFF6B4A2E, roughness = 0.90f, metallic = 0.02f)
+        val iceMat = materials.createLitInstance(0xFF77C8E6, roughness = 0.25f, metallic = 0.15f, emissiveHex = 0xFF3498B8, emissiveIntensity = 0.45f)
+        val ironMat = materials.createLitInstance(0xFF424A54, roughness = 0.45f, metallic = 0.35f)
         val emberMat = materials.createLitInstance(0xFFFF8A33, roughness = 0.40f, metallic = 0.0f, emissiveHex = 0xFFFF6A1A, emissiveIntensity = 3.2f)
 
+        val arenaConfig = config.copy(majorGridWidth = gridW, majorGridHeight = gridH)
         for (obs in arena.obstacles) {
-            val center = GridMath.subCellToWorld(obs.majorTile.centerSubCell())
+            if (obs.destructible && obs.currentHp <= 0) continue
+            val center = GridMath.subCellToWorld(obs.majorTile.centerSubCell(config.subCellsPerMajor), arenaConfig)
+            val obsParts = ArrayList<Int>()
             when (obs.type) {
                 ObstacleType.RUNESTONE_PILLAR -> {
                     val pillar = spawnLitEntity(taperedPillarMesh, stoneMat)
                     setEntityTRS(pillar, center.x, 0f, center.z, 0f, 1.15f, obs.heightMeters, 1.15f)
-                    staticEntities.add(pillar)
+                    obsParts.add(pillar)
 
-                    // Subtle glowing rune band near top of runestone
                     val bandMat = materials.createLitInstance(0xFF5CE1E6, roughness = 0.3f, metallic = 0.2f, emissiveHex = 0xFF5CE1E6, emissiveIntensity = 1.6f)
                     val band = spawnLitEntity(cylinderMesh, bandMat, castShadows = false)
                     setEntityTRS(band, center.x, obs.heightMeters * 0.72f, center.z, 0f, 0.95f, 0.14f, 0.95f)
-                    staticEntities.add(band)
+                    obsParts.add(band)
                 }
                 ObstacleType.BOULDER -> {
                     val rock = spawnLitEntity(taperedPillarMesh, stoneMat)
                     setEntityTRS(rock, center.x, 0f, center.z, 25f, 1.35f, obs.heightMeters * 0.85f, 1.25f)
-                    staticEntities.add(rock)
+                    obsParts.add(rock)
                 }
                 ObstacleType.FELLED_TIMBER -> {
                     val log = spawnLitEntity(unitBoxMesh, timberMat)
                     setEntityTRS(log, center.x, 0f, center.z, 18f, 1.45f, obs.heightMeters * 0.65f, 0.72f)
-                    staticEntities.add(log)
+                    obsParts.add(log)
                 }
                 ObstacleType.ICE_MONOLITH -> {
                     val ice = spawnLitEntity(taperedPillarMesh, iceMat)
                     setEntityTRS(ice, center.x, 0f, center.z, 15f, 1.15f, obs.heightMeters, 1.15f)
-                    staticEntities.add(ice)
+                    obsParts.add(ice)
                 }
                 ObstacleType.FORGE_ANVIL -> {
                     val anvil = spawnLitEntity(unitBoxMesh, ironMat)
                     setEntityTRS(anvil, center.x, 0f, center.z, 0f, 1.25f, obs.heightMeters * 0.75f, 0.82f)
-                    staticEntities.add(anvil)
+                    obsParts.add(anvil)
                 }
                 ObstacleType.BRAZIER -> {
                     val stand = spawnLitEntity(taperedPillarMesh, ironMat)
                     setEntityTRS(stand, center.x, 0f, center.z, 0f, 0.85f, obs.heightMeters * 0.8f, 0.85f)
-                    staticEntities.add(stand)
+                    obsParts.add(stand)
 
                     val flame = spawnLitEntity(cylinderMesh, emberMat, castShadows = false)
                     setEntityTRS(flame, center.x, obs.heightMeters * 0.76f, center.z, 0f, 0.62f, 0.35f, 0.62f)
-                    staticEntities.add(flame)
+                    obsParts.add(flame)
                 }
+            }
+            staticEntities.addAll(obsParts)
+            obstacleEntities[obs.id] = obsParts
+        }
+    }
+
+    private fun syncDestructibleObstacles(arena: ArenaDefinition) {
+        for (obs in arena.obstacles) {
+            if (obs.destructible && obs.currentHp <= 0) {
+                obstacleEntities[obs.id]?.forEach { hideEntity(it) }
             }
         }
     }
@@ -690,6 +718,12 @@ class FilamentArenaController(
         if (selected != null && selected.isAlive) {
             val selWorld = GridMath.subCellToWorld(selected.position, state.config)
             setEntityTRS(selectionRingEntity, selWorld.x, 0.05f, selWorld.z, 0f, 0.68f, 1f, 0.68f)
+
+            // Live 3D Weapon / Spell Reach Ring around selected gladiator!
+            if (snapshot.selectedAbilityRangeSubCells > 0) {
+                val reachMeters = (snapshot.selectedAbilityRangeSubCells * state.config.subCellMeters).coerceAtMost(14f)
+                setEntityTRS(reachRingEntity, selWorld.x, 0.032f, selWorld.z, 0f, reachMeters, 1f, reachMeters)
+            }
 
             // Show subtle 3x3 precision sub-grid pads for the selected character's major tile!
             val major = selected.position.toMajorTile(state.config.subCellsPerMajor)
@@ -939,6 +973,7 @@ class FilamentArenaController(
 
     private fun hideAllOverlays() {
         hideEntity(selectionRingEntity)
+        hideEntity(reachRingEntity)
         hideEntity(targetRingEntity)
         hideEntity(destRingEntity)
         hideEntity(aoeRingEntity)
@@ -980,7 +1015,7 @@ class FilamentArenaController(
 
         clearUnitVisuals()
         for (e in staticEntities + lightEntities + subGridPadEntities + pathNodeEntities + listOf(
-            selectionRingEntity, targetRingEntity, destRingEntity, aoeRingEntity, losBeamEntity
+            selectionRingEntity, reachRingEntity, targetRingEntity, destRingEntity, aoeRingEntity, losBeamEntity
         )) {
             if (e != 0) {
                 scene.remove(e)

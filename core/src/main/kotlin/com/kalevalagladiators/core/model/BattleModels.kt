@@ -67,6 +67,12 @@ data class GladiatorState(
     val moveRangeSubCells: Int,
     val footprintSize: Int = 1,
     val abilityIds: List<AbilityId>,
+    val loadout: EquipmentLoadout = EquipmentLoadout(),
+    val weaponBonusDamage: Int = 0,
+    val weaponBonusReach: Int = 0,
+    val bonusCritChance: Float = 0f,
+    val magicDamageMultiplier: Float = 1.0f,
+    val bonusBlockArmor: Int = 0,
     val activeVerse: ActiveVerseState? = null,
     val statuses: List<ActiveStatus> = emptyList()
 ) {
@@ -262,6 +268,14 @@ sealed class BattleEvent {
         val unitName: String,
         override val summaryEn: String
     ) : BattleEvent()
+
+    @Serializable
+    data class ObstacleDestroyed(
+        override val phase: Int = 1,
+        val obstacleId: String,
+        val sourceUnitId: String,
+        override val summaryEn: String
+    ) : BattleEvent()
 }
 
 object GladiatorFactory {
@@ -273,15 +287,33 @@ object GladiatorFactory {
         classId: ClassId,
         team: TeamSide,
         position: SubCell,
-        age: Int = 22
+        age: Int = 22,
+        loadout: EquipmentLoadout = EquipmentLoadout()
     ): GladiatorState {
         val race = DefaultContentRegistry.races.getValue(raceId)
         val cls = DefaultContentRegistry.classes.getValue(classId)
 
+        val equippedItems = loadout.equippedItemIds().mapNotNull { ItemCatalog.byId[it] }
+        val itemHp = equippedItems.sumOf { it.bonusHp }
+        val itemArmor = equippedItems.sumOf { it.bonusArmor }
+        val itemDmg = equippedItems.sumOf { it.bonusDamage }
+        val itemVaki = equippedItems.sumOf { it.bonusVaki }
+        val itemWeight = equippedItems.sumOf { it.bonusWeight }
+        val itemMove = equippedItems.sumOf { it.moveDeltaSubCells }
+        val itemReach = equippedItems.sumOf { it.bonusReachSubCells }
+        val itemCrit = equippedItems.sumOf { it.bonusCritChance.toDouble() }.toFloat()
+        val itemMagicBonus = equippedItems.sumOf { it.magicDamageBonusPct.toDouble() }.toFloat()
+        val itemBlockArmor = equippedItems.sumOf { it.bonusBlockArmor }
+
         val vit = (cls.baseVit + race.vitBonus).coerceAtLeast(2)
         val spirit = (cls.baseSpirit + race.spiritBonus).coerceAtLeast(2)
-        val maxHp = cls.baseHp + race.vitBonus * 4
-        val maxVaki = cls.baseVaki + race.spiritBonus * 2
+        val maxHp = cls.baseHp + race.vitBonus * 4 + itemHp
+        val maxVaki = cls.baseVaki + race.spiritBonus * 2 + itemVaki
+
+        val combinedAbilities = LinkedHashSet<AbilityId>(cls.abilityIds)
+        for (item in equippedItems) {
+            item.grantedAbilityId?.let { combinedAbilities.add(it) }
+        }
 
         return GladiatorState(
             id = id,
@@ -293,7 +325,7 @@ object GladiatorFactory {
             position = position,
             hp = maxHp,
             maxHp = maxHp,
-            baseArmor = cls.baseArmor,
+            baseArmor = cls.baseArmor + itemArmor,
             vaki = maxVaki,
             maxVaki = maxVaki,
             str = (cls.baseStr + race.strBonus).coerceAtLeast(2),
@@ -301,10 +333,16 @@ object GladiatorFactory {
             intel = (cls.baseInt + race.intBonus).coerceAtLeast(2),
             vit = vit,
             spirit = spirit,
-            weight = (race.baseWeight + cls.weightBonus).coerceAtLeast(4),
-            moveRangeSubCells = (cls.baseMoveSubCells + race.moveBonusSubCells).coerceAtLeast(4),
+            weight = (race.baseWeight + cls.weightBonus + itemWeight).coerceAtLeast(4),
+            moveRangeSubCells = (cls.baseMoveSubCells + race.moveBonusSubCells + itemMove).coerceAtLeast(4),
             footprintSize = 1,
-            abilityIds = cls.abilityIds
+            abilityIds = combinedAbilities.toList(),
+            loadout = loadout,
+            weaponBonusDamage = itemDmg,
+            weaponBonusReach = itemReach,
+            bonusCritChance = itemCrit,
+            magicDamageMultiplier = 1.0f + itemMagicBonus,
+            bonusBlockArmor = itemBlockArmor
         )
     }
 }

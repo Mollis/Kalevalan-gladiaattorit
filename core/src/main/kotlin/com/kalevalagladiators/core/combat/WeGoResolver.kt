@@ -26,6 +26,16 @@ data class TurnResolutionResult(
     val events: List<BattleEvent>
 )
 
+data class CombatPreview(
+    val distanceSubCells: Int,
+    val maxRangeSubCells: Int,
+    val inRange: Boolean,
+    val hitChancePct: Int,
+    val critChancePct: Int,
+    val estimatedDamage: Int,
+    val los: com.kalevalagladiators.core.los.LoSResult?
+)
+
 /**
  * Deterministic simultaneous WeGo turn engine:
  *  - Phase 0: Väki regeneration, active Runolaulu ticks & preparatory rune releases
@@ -47,8 +57,15 @@ class WeGoResolver(
             return TurnResolutionResult(state, emptyList())
         }
 
-        val config = state.config
-        val blocked = state.obstacleSubCells()
+        val config = state.config.copy(
+            majorGridWidth = state.arena.majorGridWidth,
+            majorGridHeight = state.arena.majorGridHeight
+        )
+        var currentArena = state.arena
+        val blocked = currentArena.obstacles
+            .filter { !it.destructible || it.currentHp > 0 }
+            .flatMap { it.subCells }
+            .toMutableSet()
         val units = state.gladiators.associateBy { it.id }.toMutableMap()
         val allOrders = HashMap<String, GladiatorOrder>().apply {
             putAll(playerOrders.orders)
@@ -93,7 +110,7 @@ class WeGoResolver(
                     val target = units[otherId] ?: continue
                     if (!target.isAlive || target.team == caster.team) continue
                     if (target.position.chebyshevDistanceTo(center) <= ab.aoeRadiusSubCells) {
-                        val rawDmg = ((ab.baseDamage + caster.spirit / 2) * mult).roundToInt()
+                        val rawDmg = (((ab.baseDamage + caster.spirit / 2) * mult) * caster.magicDamageMultiplier).roundToInt()
                         val dmg = applyDamage(target, rawDmg, isMagic = true, config = config)
                         val updatedTarget = target.copy(hp = (target.hp - dmg).coerceAtLeast(0))
                         units[otherId] = updatedTarget
@@ -146,8 +163,9 @@ class WeGoResolver(
             if (!actor.isAlive || actor.isKnockedDown) continue
             val ab = order.abilityId?.let { abilities[it] } ?: continue
             if (ab.category == AbilityCategory.DEFENSE) {
+                val totalBlockArmor = ab.armorGrant + actor.bonusBlockArmor
                 val updated = actor.copy(
-                    statuses = actor.statuses + ActiveStatus(StatusEffectType.BLOCKING, turnsRemaining = 1, magnitude = ab.armorGrant)
+                    statuses = actor.statuses + ActiveStatus(StatusEffectType.BLOCKING, turnsRemaining = 1, magnitude = totalBlockArmor)
                 )
                 units[unitId] = updated
                 events.add(
@@ -156,8 +174,8 @@ class WeGoResolver(
                         sourceId = unitId,
                         targetIds = listOf(unitId),
                         abilityId = ab.id,
-                        armorBonus = ab.armorGrant,
-                        summaryEn = "${actor.name} raises ${ab.displayNameEn} (+${ab.armorGrant} Armor)."
+                        armorBonus = totalBlockArmor,
+                        summaryEn = "${actor.name} raises ${ab.displayNameEn} (+$totalBlockArmor Armor)."
                     )
                 )
             } else if (ab.isParryStepIn) {
@@ -273,7 +291,7 @@ class WeGoResolver(
                     if (targetId !in snapshotAlive) continue
 
                     val dist = currentActor.position.chebyshevDistanceTo(target.position)
-                    val allowedReach = if (ab.isCharge) config.shortMeleeReachSubCells + 1 else ab.maxRangeSubCells
+                    val allowedReach = (if (ab.isCharge) config.shortMeleeReachSubCells + 1 else ab.maxRangeSubCells) + currentActor.weaponBonusReach
                     // Update visual facing toward target
                     units[unitId] = currentActor.copy(facingTarget = target.position)
                     if (dist > allowedReach) {
@@ -413,7 +431,7 @@ class WeGoResolver(
                                 val target = units[otherId] ?: continue
                                 if (otherId !in snapshotAlive || target.team == currentActor.team) continue
                                 if (target.position.chebyshevDistanceTo(center) <= ab.aoeRadiusSubCells) {
-                                    val raw = ab.baseDamage + currentActor.intel / 2
+                                    val raw = ((ab.baseDamage + currentActor.intel / 2) * currentActor.magicDamageMultiplier).roundToInt()
                                     val dmg = applyDamage(target, raw, isMagic = true, config = config)
                                     var updated = target.copy(hp = (target.hp - dmg).coerceAtLeast(0))
                                     if (ab.appliesSnare && updated.isAlive) {
@@ -450,6 +468,30 @@ class WeGoResolver(
                                     summaryEn = "${currentActor.name} casts ${ab.displayNameEn}, striking ${affected.size} foe(s) for $totalDmg dmg!"
                                 )
                             )
+                            // AoE spells also damage destructible obstacles (timber logs, ice monoliths) in radius!
+                            val updatedObstacles = currentArena.obstacles.map { obs ->
+                                if (obs.destructible && obs.currentHp > 0 &&
+                                    obs.majorTile.centerSubCell(config.subCellsPerMajor).chebyshevDistanceTo(center) <= ab.aoeRadiusSubCells + 1
+                                ) {
+                                    val obsDmg = ((ab.baseDamage + currentActor.intel / 2) * currentActor.magicDamageMultiplier).roundToInt()
+                                    val nextHp = (obs.currentHp - obsDmg).coerceAtLeast(0)
+                                    if (nextHp == 0) {
+                                        blocked.removeAll(obs.subCells.toSet())
+                                        events.add(
+                                            BattleEvent.ObstacleDestroyed(
+                                                phase = 1,
+                                                obstacleId = obs.id,
+                                                sourceUnitId = unitId,
+                                                summaryEn = "${currentActor.name}'s ${ab.displayNameEn} shatters ${obs.type.name.lowercase().replace('_', ' ')}!"
+                                            )
+                                        )
+                                    }
+                                    obs.copy(currentHp = nextHp)
+                                } else {
+                                    obs
+                                }
+                            }
+                            currentArena = currentArena.copy(obstacles = updatedObstacles)
                         }
 
                         com.kalevalagladiators.core.model.TargetMode.SELF_OR_TEAM -> Unit
@@ -572,11 +614,65 @@ class WeGoResolver(
 
         val nextState = state.copy(
             turnNumber = if (nextStatus == BattleStatus.PLANNING) state.turnNumber + 1 else state.turnNumber,
+            arena = currentArena,
             gladiators = finalUnits,
             status = nextStatus,
             lastTurnEvents = events
         )
         return TurnResolutionResult(nextState, events)
+    }
+
+    /** Computes live Hit%, Crit%, Expected Damage, Reach & LoS preview for the Enemy Inspection Card. */
+    fun previewAttack(
+        attacker: GladiatorState,
+        target: GladiatorState,
+        ability: AbilityDefinition,
+        arena: com.kalevalagladiators.core.model.ArenaDefinition,
+        config: GameConfig = GameConfig()
+    ): CombatPreview {
+        val dist = attacker.position.chebyshevDistanceTo(target.position)
+        val effectiveMaxRange = if (ability.category == AbilityCategory.MELEE) {
+            ability.maxRangeSubCells + attacker.weaponBonusReach
+        } else {
+            ability.maxRangeSubCells
+        }
+        val inRange = dist in ability.minRangeSubCells..effectiveMaxRange
+        val los = if (ability.requiresLoS) {
+            LineOfSight.evaluate(attacker.position, target.position, arena, config)
+        } else {
+            null
+        }
+        val warChantBonus = if (attacker.hasStatus(StatusEffectType.WAR_CHANT)) 0.10f else 0f
+        val markedBonus = if (target.isMarked) 0.15f else 0f
+        val statAccBonus = when (ability.category) {
+            AbilityCategory.RANGED -> (attacker.agi - 6) * 0.02f
+            AbilityCategory.SPELL -> (attacker.intel - 6) * 0.02f
+            else -> (attacker.str + attacker.agi - 12) * 0.015f
+        }
+        val rawHit = (config.baseHitChance + ability.hitChanceBonus + warChantBonus + markedBonus + statAccBonus)
+            .coerceIn(0.15f, 0.98f)
+        val effHit = if (!inRange) 0f else if (los != null) (rawHit * los.hitChanceMultiplier).coerceIn(0f, 0.98f) else rawHit
+        val crit = (config.baseCritChance + ability.critChanceBonus + attacker.bonusCritChance + (attacker.agi - 6) * 0.012f)
+            .coerceIn(0.05f, 0.70f)
+
+        val statDmg = when (ability.category) {
+            AbilityCategory.RANGED -> attacker.agi / 2 + attacker.weaponBonusDamage
+            AbilityCategory.SPELL -> attacker.intel / 2
+            else -> attacker.str / 2 + attacker.weaponBonusDamage
+        }
+        val magicMult = if (ability.category == AbilityCategory.SPELL) attacker.magicDamageMultiplier else 1f
+        val rawDmg = ((ability.baseDamage + statDmg) * ability.damageRatioOverride * magicMult).roundToInt()
+        val estDmg = applyDamage(target, rawDmg, isMagic = ability.category == AbilityCategory.SPELL, config = config)
+
+        return CombatPreview(
+            distanceSubCells = dist,
+            maxRangeSubCells = effectiveMaxRange,
+            inRange = inRange,
+            hitChancePct = (effHit * 100f).roundToInt(),
+            critChancePct = (crit * 100f).roundToInt(),
+            estimatedDamage = estDmg,
+            los = los
+        )
     }
 
     private fun resolveSingleTargetAttack(
@@ -612,8 +708,8 @@ class WeGoResolver(
             rawHitChance
         }
 
-        val critChance = (config.baseCritChance + ability.critChanceBonus + (attacker.agi - 6) * 0.012f)
-            .coerceIn(0.05f, 0.65f)
+        val critChance = (config.baseCritChance + ability.critChanceBonus + attacker.bonusCritChance + (attacker.agi - 6) * 0.012f)
+            .coerceIn(0.05f, 0.70f)
 
         val critRoll = rng.chance(critChance)
         val needleEyeBypass = los != null && !los.hasLineOfSight && los.allowsNeedleEyeCrit && critRoll
@@ -640,11 +736,12 @@ class WeGoResolver(
         }
 
         val statDmg = when (ability.category) {
-            AbilityCategory.RANGED -> attacker.agi / 2
+            AbilityCategory.RANGED -> attacker.agi / 2 + attacker.weaponBonusDamage
             AbilityCategory.SPELL -> attacker.intel / 2
-            else -> attacker.str / 2
+            else -> attacker.str / 2 + attacker.weaponBonusDamage
         }
-        var rawDmg = ((ability.baseDamage + statDmg) * ability.damageRatioOverride).roundToInt()
+        val magicMult = if (ability.category == AbilityCategory.SPELL) attacker.magicDamageMultiplier else 1.0f
+        var rawDmg = ((ability.baseDamage + statDmg) * ability.damageRatioOverride * magicMult).roundToInt()
         if (critRoll) {
             rawDmg = (rawDmg * config.critDamageMultiplier).roundToInt()
         }

@@ -17,7 +17,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             KalevalaTheme {
-                val controller = remember { BattleController() }
+                val controller = remember { BattleController(applicationContext) }
                 when (controller.currentScreen) {
                     AppScreen.SKIRMISH_SETUP -> SkirmishSetupScreen(controller)
                     AppScreen.ARENA_BATTLE -> ArenaBattleScreen(controller)

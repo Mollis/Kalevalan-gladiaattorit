@@ -218,37 +218,59 @@ fun ArenaBattleScreen(controller: BattleController) {
                 }
             )
 
-            // Live LoS & Distance Floating Chip over bottom-left of 3D viewport
-            if (losPreview != null && selectedGladiator != null) {
-                val targetId = selectedOrder?.targetUnitId
-                val target = targetId?.let { state.gladiatorById(it) }
-                if (target != null) {
-                    val dist = selectedGladiator.position.chebyshevDistanceTo(target.position)
-                    val chipColor = when {
-                        losPreview.visibilityRatio >= 0.95f -> KalevalaColors.ForestEmerald
-                        losPreview.hasLineOfSight -> KalevalaColors.BurnishedGold
-                        else -> KalevalaColors.EnemyTeamCrimson
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(10.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        color = KalevalaColors.DeepNight.copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, chipColor)
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            // Enemy Inspection Card & Live Combat Preview (Hit% / Crit% / Dmg / LoS) over top-left of 3D viewport
+            val targetId = selectedOrder?.targetUnitId ?: controller.inspectedEnemyId
+            val targetEnemy = targetId?.let { state.gladiatorById(it) }?.takeIf { it.isAlive && it.team == TeamSide.ENEMY }
+            val combatPreview = controller.computeCombatPreview()
+            if (targetEnemy != null && selectedGladiator != null) {
+                val targetCls = DefaultContentRegistry.classes[targetEnemy.classId]
+                val previewColor = when {
+                    combatPreview != null && !combatPreview.inRange -> KalevalaColors.EmberOrange
+                    losPreview == null || losPreview.visibilityRatio >= 0.95f -> KalevalaColors.ForestEmerald
+                    losPreview.hasLineOfSight -> KalevalaColors.BurnishedGold
+                    else -> KalevalaColors.EnemyTeamCrimson
+                }
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clickable { controller.dismissEnemyInspection() },
+                    shape = RoundedCornerShape(9.dp),
+                    color = KalevalaColors.DeepNight.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, previewColor)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                        Text(
+                            text = "${targetEnemy.name} • ${targetCls?.displayNameEn ?: ""}",
+                            color = KalevalaColors.EnemyTeamCrimson,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "HP ${targetEnemy.hp}/${targetEnemy.maxHp} • Armor ${targetEnemy.effectiveArmor()} • Wt ${targetEnemy.weight}" +
+                                (targetEnemy.activeVerse?.let { " • Rune v${it.verseLevel}" } ?: ""),
+                            color = KalevalaColors.ParchmentText,
+                            fontSize = 10.sp
+                        )
+                        if (combatPreview != null) {
+                            val reachText = if (combatPreview.inRange) {
+                                "Hit ${combatPreview.hitChancePct}% • Crit ${combatPreview.critChancePct}% • ~${combatPreview.estimatedDamage} dmg"
+                            } else {
+                                "Out of reach (${combatPreview.distanceSubCells} / R${combatPreview.maxRangeSubCells})"
+                            }
                             Text(
-                                text = "Target: ${target.name} • Dist $dist sub-cells",
-                                color = KalevalaColors.ParchmentText,
+                                text = reachText,
+                                color = previewColor,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                        if (losPreview != null) {
                             Text(
                                 text = "LoS: ${losPreview.coverLabelEn}" +
                                     if (losPreview.allowsNeedleEyeCrit) " • Crit Bypass!" else "",
-                                color = chipColor,
-                                fontSize = 11.sp,
+                                color = previewColor,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -360,6 +382,15 @@ fun ArenaBattleScreen(controller: BattleController) {
                                 color = KalevalaColors.MutedAsh,
                                 fontSize = 13.sp
                             )
+                            if (controller.lastBattleGoldEarned > 0) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "+${controller.lastBattleGoldEarned} Gold earned (Treasury: ${controller.gold}g)",
+                                    color = KalevalaColors.BrightGold,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                             Spacer(modifier = Modifier.height(16.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Button(

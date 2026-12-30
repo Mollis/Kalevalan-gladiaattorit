@@ -98,11 +98,13 @@ enum class AbilityId {
     // Core physical & weapon-reach abilities
     MELEE_STRIKE,
     LONG_SPEAR_THRUST,
+    SPEAR_SWEEP,
     SHORT_LUNGE_STRIKE,
     PARRY_STEP_IN_SHOVE,
     BEAR_CHARGE,
     SHIELD_BASH_SHOVE,
     FORGE_HAMMER_SMITE,
+    FORGE_SPARK_ARC,
     BLOCK_STANCE,
 
     // Ranged & support
@@ -209,6 +211,8 @@ data class ArenaDefinition(
     val nameKey: String,
     val displayNameEn: String,
     val themeId: String,
+    val majorGridWidth: Int = 20,
+    val majorGridHeight: Int = 20,
     val floorColorHex: Long,
     val altFloorColorHex: Long,
     val rimColorHex: Long,
@@ -318,6 +322,21 @@ object DefaultContentRegistry {
             critChanceBonus = 0.05f
         ),
         AbilityDefinition(
+            id = AbilityId.SPEAR_SWEEP,
+            nameKey = "ability.spear_sweep",
+            displayNameEn = "Haft Sweep",
+            shortLabelEn = "Sweep",
+            descriptionEn = "Wide 2H polearm sweep shoving an enemy back 2 sub-cells to maintain spear reach.",
+            category = AbilityCategory.MELEE,
+            targetMode = TargetMode.ENEMY_UNIT,
+            minRangeSubCells = 1,
+            maxRangeSubCells = 4,
+            baseDamage = 12,
+            shoveSubCells = 2,
+            knockdownChance = 0.25f,
+            vakiCost = 2
+        ),
+        AbilityDefinition(
             id = AbilityId.SHORT_LUNGE_STRIKE,
             nameKey = "ability.short_lunge",
             displayNameEn = "Extended Lunge",
@@ -380,7 +399,7 @@ object DefaultContentRegistry {
             nameKey = "ability.forge_hammer",
             displayNameEn = "Anvil Smite",
             shortLabelEn = "Smite",
-            descriptionEn = "Fiery smith's hammer blow with shove force.",
+            descriptionEn = "Fiery smith's hammer blow with shove force; shatters destructible cover.",
             category = AbilityCategory.MELEE,
             targetMode = TargetMode.ENEMY_UNIT,
             minRangeSubCells = 1,
@@ -388,6 +407,20 @@ object DefaultContentRegistry {
             baseDamage = 15,
             shoveSubCells = 1,
             vakiCost = 2
+        ),
+        AbilityDefinition(
+            id = AbilityId.FORGE_SPARK_ARC,
+            nameKey = "ability.forge_spark_arc",
+            displayNameEn = "Bellows Sparks",
+            shortLabelEn = "Sparks",
+            descriptionEn = "Short-range fiery slag arc scorching enemies inside a 3 sub-cell cone.",
+            category = AbilityCategory.SPELL,
+            targetMode = TargetMode.GROUND_CELL,
+            minRangeSubCells = 1,
+            maxRangeSubCells = 9,
+            aoeRadiusSubCells = 3,
+            baseDamage = 13,
+            vakiCost = 3
         ),
         AbilityDefinition(
             id = AbilityId.BLOCK_STANCE,
@@ -611,7 +644,7 @@ object DefaultContentRegistry {
             baseHp = 66, baseArmor = 4, baseVaki = 10,
             baseStr = 9, baseAgi = 8, baseInt = 6, baseVit = 7, baseSpirit = 6,
             baseMoveSubCells = 7, weightBonus = 2,
-            abilityIds = listOf(AbilityId.LONG_SPEAR_THRUST, AbilityId.SHIELD_BASH_SHOVE, AbilityId.BLOCK_STANCE),
+            abilityIds = listOf(AbilityId.LONG_SPEAR_THRUST, AbilityId.SPEAR_SWEEP, AbilityId.SHIELD_BASH_SHOVE, AbilityId.BLOCK_STANCE),
             primaryColorHex = 0xFF4A6B4E, accentColorHex = 0xFFC7D3D4
         ),
         ClassDefinition(
@@ -638,7 +671,7 @@ object DefaultContentRegistry {
             baseHp = 68, baseArmor = 5, baseVaki = 14,
             baseStr = 9, baseAgi = 5, baseInt = 7, baseVit = 8, baseSpirit = 7,
             baseMoveSubCells = 6, weightBonus = 4,
-            abilityIds = listOf(AbilityId.FORGE_HAMMER_SMITE, AbilityId.FORGE_ARMOR_BOLSTER, AbilityId.BLOCK_STANCE),
+            abilityIds = listOf(AbilityId.FORGE_HAMMER_SMITE, AbilityId.FORGE_SPARK_ARC, AbilityId.FORGE_ARMOR_BOLSTER, AbilityId.BLOCK_STANCE),
             primaryColorHex = 0xFFA65226, accentColorHex = 0xFFF2B649
         ),
         ClassDefinition(
@@ -771,77 +804,149 @@ object DefaultContentRegistry {
     )
 
     val arenas: List<ArenaDefinition> = listOf(
+        // 1. Village Ring (20x20 major tiles => 60x60 sub-grid)
         ArenaDefinition(
             id = "village_ring",
             nameKey = "arena.village_ring",
             displayNameEn = "Village Ring (Kyläkäräjät)",
             themeId = "village",
-            floorColorHex = 0xFF4A4338,
-            altFloorColorHex = 0xFF3E382F,
-            rimColorHex = 0xFF5C4430,
+            majorGridWidth = 20,
+            majorGridHeight = 20,
+            floorColorHex = 0xFF564E42,
+            altFloorColorHex = 0xFF494238,
+            rimColorHex = 0xFF6B4F37,
             ambientHex = 0xFF2B231C,
             obstacles = listOf(
                 obstacleAt("pillar_nw", ObstacleType.RUNESTONE_PILLAR, 4, 5, CoverHeight.FULL, 2.8f),
-                obstacleAt("pillar_ne", ObstacleType.RUNESTONE_PILLAR, 11, 5, CoverHeight.FULL, 2.8f),
-                obstacleAt("pillar_sw", ObstacleType.RUNESTONE_PILLAR, 4, 10, CoverHeight.FULL, 2.8f),
-                obstacleAt("pillar_se", ObstacleType.RUNESTONE_PILLAR, 11, 10, CoverHeight.FULL, 2.8f),
-                obstacleAt("log_w", ObstacleType.FELLED_TIMBER, 6, 7, CoverHeight.LOW, 1.1f, destructible = true),
-                obstacleAt("log_e", ObstacleType.FELLED_TIMBER, 9, 8, CoverHeight.LOW, 1.1f, destructible = true),
-                obstacleAt("brazier_n", ObstacleType.BRAZIER, 7, 3, CoverHeight.LOW, 1.5f),
-                obstacleAt("brazier_s", ObstacleType.BRAZIER, 8, 12, CoverHeight.LOW, 1.5f)
+                obstacleAt("pillar_ne", ObstacleType.RUNESTONE_PILLAR, 15, 5, CoverHeight.FULL, 2.8f),
+                obstacleAt("pillar_sw", ObstacleType.RUNESTONE_PILLAR, 4, 14, CoverHeight.FULL, 2.8f),
+                obstacleAt("pillar_se", ObstacleType.RUNESTONE_PILLAR, 15, 14, CoverHeight.FULL, 2.8f),
+                obstacleAt("pillar_mid_w", ObstacleType.BOULDER, 6, 9, CoverHeight.FULL, 2.1f),
+                obstacleAt("pillar_mid_e", ObstacleType.BOULDER, 13, 10, CoverHeight.FULL, 2.1f),
+                obstacleAt("log_nw", ObstacleType.FELLED_TIMBER, 8, 7, CoverHeight.LOW, 1.1f, destructible = true),
+                obstacleAt("log_se", ObstacleType.FELLED_TIMBER, 11, 12, CoverHeight.LOW, 1.1f, destructible = true),
+                obstacleAt("log_center", ObstacleType.FELLED_TIMBER, 9, 9, CoverHeight.LOW, 1.1f, destructible = true),
+                obstacleAt("brazier_n", ObstacleType.BRAZIER, 9, 3, CoverHeight.LOW, 1.5f),
+                obstacleAt("brazier_s", ObstacleType.BRAZIER, 10, 16, CoverHeight.LOW, 1.5f),
+                obstacleAt("brazier_w", ObstacleType.BRAZIER, 2, 10, CoverHeight.LOW, 1.5f),
+                obstacleAt("brazier_e", ObstacleType.BRAZIER, 17, 9, CoverHeight.LOW, 1.5f)
             ),
-            playerSpawns = listOf(
-                SubCell(23, 39), // Center frontline
-                SubCell(17, 41), // Left flank
-                SubCell(29, 41)  // Right flank
-            ),
-            enemySpawns = listOf(
-                SubCell(24, 8),  // Center frontline
-                SubCell(18, 6),  // Left flank
-                SubCell(30, 6)   // Right flank
-            )
+            playerSpawns = listOf(SubCell(29, 51), SubCell(21, 53), SubCell(37, 53)),
+            enemySpawns = listOf(SubCell(30, 8), SubCell(22, 6), SubCell(38, 6))
         ),
+        // 2. Sacred Grove (20x20)
         ArenaDefinition(
             id = "sacred_grove",
             nameKey = "arena.sacred_grove",
             displayNameEn = "Sacred Grove (Hiidenlehto)",
             themeId = "grove",
-            floorColorHex = 0xFF334232,
-            altFloorColorHex = 0xFF2B382A,
-            rimColorHex = 0xFF3D3426,
+            majorGridWidth = 20,
+            majorGridHeight = 20,
+            floorColorHex = 0xFF3E523D,
+            altFloorColorHex = 0xFF344533,
+            rimColorHex = 0xFF4C4030,
             ambientHex = 0xFF1C2920,
             obstacles = listOf(
-                obstacleAt("stone_center", ObstacleType.BOULDER, 7, 7, CoverHeight.FULL, 2.2f),
-                obstacleAt("stone_center2", ObstacleType.BOULDER, 8, 8, CoverHeight.FULL, 2.0f),
-                obstacleAt("tree_nw", ObstacleType.RUNESTONE_PILLAR, 3, 4, CoverHeight.FULL, 3.0f),
-                obstacleAt("tree_ne", ObstacleType.RUNESTONE_PILLAR, 12, 4, CoverHeight.FULL, 3.0f),
-                obstacleAt("tree_sw", ObstacleType.RUNESTONE_PILLAR, 3, 11, CoverHeight.FULL, 3.0f),
-                obstacleAt("tree_se", ObstacleType.RUNESTONE_PILLAR, 12, 11, CoverHeight.FULL, 3.0f),
-                obstacleAt("log_n", ObstacleType.FELLED_TIMBER, 10, 5, CoverHeight.LOW, 1.1f, destructible = true),
-                obstacleAt("log_s", ObstacleType.FELLED_TIMBER, 5, 10, CoverHeight.LOW, 1.1f, destructible = true)
+                obstacleAt("stone_c1", ObstacleType.BOULDER, 9, 9, CoverHeight.FULL, 2.3f),
+                obstacleAt("stone_c2", ObstacleType.BOULDER, 10, 10, CoverHeight.FULL, 2.1f),
+                obstacleAt("tree_nw", ObstacleType.RUNESTONE_PILLAR, 3, 4, CoverHeight.FULL, 3.1f),
+                obstacleAt("tree_ne", ObstacleType.RUNESTONE_PILLAR, 16, 4, CoverHeight.FULL, 3.1f),
+                obstacleAt("tree_sw", ObstacleType.RUNESTONE_PILLAR, 3, 15, CoverHeight.FULL, 3.1f),
+                obstacleAt("tree_se", ObstacleType.RUNESTONE_PILLAR, 16, 15, CoverHeight.FULL, 3.1f),
+                obstacleAt("tree_mw", ObstacleType.RUNESTONE_PILLAR, 5, 10, CoverHeight.FULL, 2.8f),
+                obstacleAt("tree_me", ObstacleType.RUNESTONE_PILLAR, 14, 9, CoverHeight.FULL, 2.8f),
+                obstacleAt("log_n1", ObstacleType.FELLED_TIMBER, 12, 6, CoverHeight.LOW, 1.1f, destructible = true),
+                obstacleAt("log_s1", ObstacleType.FELLED_TIMBER, 7, 13, CoverHeight.LOW, 1.1f, destructible = true),
+                obstacleAt("log_w1", ObstacleType.FELLED_TIMBER, 7, 6, CoverHeight.LOW, 1.1f, destructible = true),
+                obstacleAt("log_e1", ObstacleType.FELLED_TIMBER, 12, 13, CoverHeight.LOW, 1.1f, destructible = true)
             ),
-            playerSpawns = listOf(SubCell(23, 40), SubCell(15, 42), SubCell(31, 42)),
-            enemySpawns = listOf(SubCell(24, 7), SubCell(16, 5), SubCell(32, 5))
+            playerSpawns = listOf(SubCell(29, 52), SubCell(19, 54), SubCell(39, 54)),
+            enemySpawns = listOf(SubCell(30, 7), SubCell(20, 5), SubCell(40, 5))
         ),
+        // 3. Smith's Forge (20x20)
+        ArenaDefinition(
+            id = "smiths_forge",
+            nameKey = "arena.smiths_forge",
+            displayNameEn = "Smith's Forge (Sepän Ahjo)",
+            themeId = "forge",
+            majorGridWidth = 20,
+            majorGridHeight = 20,
+            floorColorHex = 0xFF453B3B,
+            altFloorColorHex = 0xFF3A3131,
+            rimColorHex = 0xFF5A3D31,
+            ambientHex = 0xFF2B1C19,
+            obstacles = listOf(
+                obstacleAt("anvil_c1", ObstacleType.FORGE_ANVIL, 9, 8, CoverHeight.LOW, 1.35f),
+                obstacleAt("anvil_c2", ObstacleType.FORGE_ANVIL, 10, 11, CoverHeight.LOW, 1.35f),
+                obstacleAt("anvil_w", ObstacleType.FORGE_ANVIL, 4, 9, CoverHeight.LOW, 1.35f),
+                obstacleAt("anvil_e", ObstacleType.FORGE_ANVIL, 15, 10, CoverHeight.LOW, 1.35f),
+                obstacleAt("pillar_f1", ObstacleType.RUNESTONE_PILLAR, 6, 5, CoverHeight.FULL, 2.9f),
+                obstacleAt("pillar_f2", ObstacleType.RUNESTONE_PILLAR, 13, 5, CoverHeight.FULL, 2.9f),
+                obstacleAt("pillar_f3", ObstacleType.RUNESTONE_PILLAR, 6, 14, CoverHeight.FULL, 2.9f),
+                obstacleAt("pillar_f4", ObstacleType.RUNESTONE_PILLAR, 13, 14, CoverHeight.FULL, 2.9f),
+                obstacleAt("brazier_f1", ObstacleType.BRAZIER, 9, 4, CoverHeight.LOW, 1.6f),
+                obstacleAt("brazier_f2", ObstacleType.BRAZIER, 10, 15, CoverHeight.LOW, 1.6f),
+                obstacleAt("brazier_f3", ObstacleType.BRAZIER, 3, 6, CoverHeight.LOW, 1.6f),
+                obstacleAt("brazier_f4", ObstacleType.BRAZIER, 16, 13, CoverHeight.LOW, 1.6f)
+            ),
+            playerSpawns = listOf(SubCell(29, 51), SubCell(21, 52), SubCell(37, 52)),
+            enemySpawns = listOf(SubCell(30, 8), SubCell(22, 7), SubCell(38, 7))
+        ),
+        // 4. Pohjola's Ice (20x20)
         ArenaDefinition(
             id = "pohjola_ice",
             nameKey = "arena.pohjola_ice",
             displayNameEn = "Pohjola's Ice (Jääkehä)",
             themeId = "pohjola",
-            floorColorHex = 0xFF394D5C,
-            altFloorColorHex = 0xFF2F404D,
-            rimColorHex = 0xFF536E82,
+            majorGridWidth = 20,
+            majorGridHeight = 20,
+            floorColorHex = 0xFF476073,
+            altFloorColorHex = 0xFF3B5060,
+            rimColorHex = 0xFF607E94,
             ambientHex = 0xFF192733,
             obstacles = listOf(
                 obstacleAt("ice_1", ObstacleType.ICE_MONOLITH, 5, 6, CoverHeight.FULL, 2.9f, destructible = true),
-                obstacleAt("ice_2", ObstacleType.ICE_MONOLITH, 10, 6, CoverHeight.FULL, 2.9f, destructible = true),
-                obstacleAt("ice_3", ObstacleType.ICE_MONOLITH, 5, 9, CoverHeight.FULL, 2.9f, destructible = true),
-                obstacleAt("ice_4", ObstacleType.ICE_MONOLITH, 10, 9, CoverHeight.FULL, 2.9f, destructible = true),
-                obstacleAt("anvil_w", ObstacleType.FORGE_ANVIL, 2, 7, CoverHeight.LOW, 1.3f),
-                obstacleAt("anvil_e", ObstacleType.FORGE_ANVIL, 13, 8, CoverHeight.LOW, 1.3f)
+                obstacleAt("ice_2", ObstacleType.ICE_MONOLITH, 14, 6, CoverHeight.FULL, 2.9f, destructible = true),
+                obstacleAt("ice_3", ObstacleType.ICE_MONOLITH, 5, 13, CoverHeight.FULL, 2.9f, destructible = true),
+                obstacleAt("ice_4", ObstacleType.ICE_MONOLITH, 14, 13, CoverHeight.FULL, 2.9f, destructible = true),
+                obstacleAt("ice_5", ObstacleType.ICE_MONOLITH, 8, 9, CoverHeight.FULL, 2.6f, destructible = true),
+                obstacleAt("ice_6", ObstacleType.ICE_MONOLITH, 11, 10, CoverHeight.FULL, 2.6f, destructible = true),
+                obstacleAt("boulder_w", ObstacleType.BOULDER, 2, 9, CoverHeight.FULL, 2.0f),
+                obstacleAt("boulder_e", ObstacleType.BOULDER, 17, 10, CoverHeight.FULL, 2.0f),
+                obstacleAt("anvil_n", ObstacleType.FORGE_ANVIL, 9, 4, CoverHeight.LOW, 1.3f),
+                obstacleAt("anvil_s", ObstacleType.FORGE_ANVIL, 10, 15, CoverHeight.LOW, 1.3f)
             ),
-            playerSpawns = listOf(SubCell(23, 39), SubCell(17, 40), SubCell(29, 40)),
-            enemySpawns = listOf(SubCell(24, 8), SubCell(18, 7), SubCell(30, 7))
+            playerSpawns = listOf(SubCell(29, 51), SubCell(21, 52), SubCell(37, 52)),
+            enemySpawns = listOf(SubCell(30, 8), SubCell(22, 7), SubCell(38, 7))
+        ),
+        // 5. Tuonela Gates (20x20)
+        ArenaDefinition(
+            id = "tuonela_gates",
+            nameKey = "arena.tuonela_gates",
+            displayNameEn = "Tuonela Gates (Tuonelan Portit)",
+            themeId = "tuonela",
+            majorGridWidth = 20,
+            majorGridHeight = 20,
+            floorColorHex = 0xFF393A4A,
+            altFloorColorHex = 0xFF2E2F3D,
+            rimColorHex = 0xFF4A4861,
+            ambientHex = 0xFF171724,
+            obstacles = listOf(
+                obstacleAt("tuoni_p1", ObstacleType.RUNESTONE_PILLAR, 7, 5, CoverHeight.FULL, 3.2f),
+                obstacleAt("tuoni_p2", ObstacleType.RUNESTONE_PILLAR, 12, 5, CoverHeight.FULL, 3.2f),
+                obstacleAt("tuoni_p3", ObstacleType.RUNESTONE_PILLAR, 7, 14, CoverHeight.FULL, 3.2f),
+                obstacleAt("tuoni_p4", ObstacleType.RUNESTONE_PILLAR, 12, 14, CoverHeight.FULL, 3.2f),
+                obstacleAt("tuoni_c1", ObstacleType.RUNESTONE_PILLAR, 4, 9, CoverHeight.FULL, 2.8f),
+                obstacleAt("tuoni_c2", ObstacleType.RUNESTONE_PILLAR, 15, 10, CoverHeight.FULL, 2.8f),
+                obstacleAt("tuoni_ice1", ObstacleType.ICE_MONOLITH, 9, 8, CoverHeight.FULL, 2.4f, destructible = true),
+                obstacleAt("tuoni_ice2", ObstacleType.ICE_MONOLITH, 10, 11, CoverHeight.FULL, 2.4f, destructible = true),
+                obstacleAt("tuoni_br1", ObstacleType.BRAZIER, 3, 4, CoverHeight.LOW, 1.5f),
+                obstacleAt("tuoni_br2", ObstacleType.BRAZIER, 16, 4, CoverHeight.LOW, 1.5f),
+                obstacleAt("tuoni_br3", ObstacleType.BRAZIER, 3, 15, CoverHeight.LOW, 1.5f),
+                obstacleAt("tuoni_br4", ObstacleType.BRAZIER, 16, 15, CoverHeight.LOW, 1.5f)
+            ),
+            playerSpawns = listOf(SubCell(29, 52), SubCell(20, 53), SubCell(38, 53)),
+            enemySpawns = listOf(SubCell(30, 7), SubCell(21, 6), SubCell(39, 6))
         )
     )
 }

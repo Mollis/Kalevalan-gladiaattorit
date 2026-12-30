@@ -57,7 +57,7 @@ class ArenaCameraController {
                 desiredTargetZ = 0f
                 desiredYawDeg = 0f
                 desiredPitchDeg = 72f
-                desiredDistance = 24.5f
+                desiredDistance = 30.5f
             }
         }
     }
@@ -69,7 +69,7 @@ class ArenaCameraController {
 
     fun zoomBy(scaleFactor: Float) {
         if (scaleFactor <= 0f) return
-        desiredDistance = (desiredDistance / scaleFactor).coerceIn(6.5f, 30f)
+        desiredDistance = (desiredDistance / scaleFactor).coerceIn(6.5f, 38f)
     }
 
     fun panByScreenDelta(dxPx: Float, dyPx: Float, viewWidth: Int) {
@@ -81,8 +81,8 @@ class ArenaCameraController {
         val fwdX = -sin(yawRad).toFloat()
         val fwdZ = -cos(yawRad).toFloat()
 
-        desiredTargetX = (desiredTargetX - rightX * dxPx * speed + fwdX * dyPx * speed).coerceIn(-12f, 12f)
-        desiredTargetZ = (desiredTargetZ - rightZ * dxPx * speed + fwdZ * dyPx * speed).coerceIn(-12f, 12f)
+        desiredTargetX = (desiredTargetX - rightX * dxPx * speed + fwdX * dyPx * speed).coerceIn(-15f, 15f)
+        desiredTargetZ = (desiredTargetZ - rightZ * dxPx * speed + fwdZ * dyPx * speed).coerceIn(-15f, 15f)
     }
 
     /** Smoothly updates camera transform each frame (60fps). */
