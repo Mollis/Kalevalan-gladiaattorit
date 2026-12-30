@@ -1,6 +1,6 @@
 package com.kalevalagladiators.ui
 
-import android.view.SurfaceView
+import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -190,9 +190,9 @@ fun ArenaBattleScreen(controller: BattleController) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    SurfaceView(ctx).also { sv ->
+                    TextureView(ctx).also { tv ->
                         val fc = FilamentArenaController(
-                            surfaceView = sv,
+                            textureView = tv,
                             listener = object : ArenaInteractionListener {
                                 override fun onSelectGladiator(unitId: String) {
                                     controller.selectGladiator(unitId)

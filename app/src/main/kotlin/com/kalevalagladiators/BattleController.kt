@@ -80,6 +80,8 @@ class BattleController {
         )
     )
 
+    val arenas: List<ArenaDefinition> = DefaultContentRegistry.arenas
+
     // Live Battle State
     var battleState by mutableStateOf(createInitialBattleState())
         private set
@@ -95,8 +97,6 @@ class BattleController {
         private set
     var latestPlayback by mutableStateOf<ResolutionPlayback?>(null)
         private set
-
-    val arenas: List<ArenaDefinition> = DefaultContentRegistry.arenas
 
     fun updatePlayerSlot(index: Int, raceId: RaceId? = null, classId: ClassId? = null) {
         val list = playerSquad.toMutableList()

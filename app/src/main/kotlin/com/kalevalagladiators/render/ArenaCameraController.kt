@@ -110,58 +110,64 @@ class ArenaCameraController {
     }
 
     /**
-     * Unprojects a screen touch (px) through Filament's camera onto the y = 0 arena floor plane.
+     * Unprojects a screen touch (px) analytically onto the y = 0 arena floor plane.
+     * Avoids Filament reverse-Z infinite-far-plane matrix inversion issues.
      */
     fun screenToFloor(
         touchX: Float,
         touchY: Float,
         viewWidth: Int,
         viewHeight: Int,
-        camera: Camera
+        @Suppress("UNUSED_PARAMETER") camera: Camera
     ): WorldPos? {
         if (viewWidth <= 0 || viewHeight <= 0) return null
 
+        val yawRad = Math.toRadians(curYawDeg.toDouble())
+        val pitchRad = Math.toRadians(curPitchDeg.toDouble())
+
+        val horiz = curDistance * cos(pitchRad)
+        val eyeX = (curTargetX + horiz * sin(yawRad)).toFloat()
+        val eyeY = (0.8 + curDistance * sin(pitchRad)).toFloat()
+        val eyeZ = (curTargetZ + horiz * cos(yawRad)).toFloat()
+
+        // Forward vector from eye to look-at target (curTargetX, 0.4, curTargetZ)
+        var fx = curTargetX - eyeX
+        var fy = 0.4f - eyeY
+        var fz = curTargetZ - eyeZ
+        val fLen = kotlin.math.sqrt(fx * fx + fy * fy + fz * fz)
+        if (fLen < 1e-5f) return null
+        fx /= fLen; fy /= fLen; fz /= fLen
+
+        // Right = normalize(forward x worldUp(0,1,0)) = (-fz, 0, fx) normalized
+        var rx = -fz
+        var ry = 0f
+        var rz = fx
+        val rLen = kotlin.math.sqrt(rx * rx + rz * rz)
+        if (rLen < 1e-5f) return null
+        rx /= rLen; rz /= rLen
+
+        // True camera up = right x forward
+        val ux = ry * fz - rz * fy
+        val uy = rz * fx - rx * fz
+        val uz = rx * fy - ry * fx
+
         val ndcX = (2f * touchX / viewWidth) - 1f
         val ndcY = 1f - (2f * touchY / viewHeight)
+        val aspect = viewWidth.toFloat() / viewHeight.toFloat()
+        val tanHalfFov = kotlin.math.tan(Math.toRadians(45.0 * 0.5)).toFloat()
 
-        val viewD = DoubleArray(16)
-        val projD = DoubleArray(16)
-        camera.getViewMatrix(viewD)
-        camera.getProjectionMatrix(projD)
+        val rayX = fx + rx * (ndcX * aspect * tanHalfFov) + ux * (ndcY * tanHalfFov)
+        val rayY = fy + ry * (ndcX * aspect * tanHalfFov) + uy * (ndcY * tanHalfFov)
+        val rayZ = fz + rz * (ndcX * aspect * tanHalfFov) + uz * (ndcY * tanHalfFov)
 
-        val viewF = FloatArray(16) { viewD[it].toFloat() }
-        val projF = FloatArray(16) { projD[it].toFloat() }
-        val vp = FloatArray(16)
-        val invVp = FloatArray(16)
-        Matrix.multiplyMM(vp, 0, projF, 0, viewF, 0)
-        if (!Matrix.invertM(invVp, 0, vp, 0)) return null
-
-        val nearNdc = floatArrayOf(ndcX, ndcY, -1f, 1f)
-        val farNdc = floatArrayOf(ndcX, ndcY, 1f, 1f)
-        val nearWorld = FloatArray(4)
-        val farWorld = FloatArray(4)
-
-        Matrix.multiplyMV(nearWorld, 0, invVp, 0, nearNdc, 0)
-        Matrix.multiplyMV(farWorld, 0, invVp, 0, farNdc, 0)
-
-        if (nearWorld[3] == 0f || farWorld[3] == 0f) return null
-        val nx = nearWorld[0] / nearWorld[3]
-        val ny = nearWorld[1] / nearWorld[3]
-        val nz = nearWorld[2] / nearWorld[3]
-
-        val fx = farWorld[0] / farWorld[3]
-        val fy = farWorld[1] / farWorld[3]
-        val fz = farWorld[2] / farWorld[3]
-
-        val dirY = fy - ny
-        if (kotlin.math.abs(dirY) < 1e-5f) return null
-        val t = -ny / dirY
-        if (t < 0f) return null
+        if (rayY >= -1e-4f) return null
+        val t = -eyeY / rayY
+        if (t <= 0f) return null
 
         return WorldPos(
-            x = nx + (fx - nx) * t,
+            x = eyeX + rayX * t,
             y = 0f,
-            z = nz + (fz - nz) * t
+            z = eyeZ + rayZ * t
         )
     }
 

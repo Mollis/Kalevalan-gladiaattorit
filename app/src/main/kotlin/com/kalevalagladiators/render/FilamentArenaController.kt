@@ -2,11 +2,13 @@ package com.kalevalagladiators.render
 
 import android.annotation.SuppressLint
 import android.opengl.Matrix
+import android.os.Build
+import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.Surface
-import android.view.SurfaceView
+import android.view.TextureView
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
@@ -64,13 +66,14 @@ interface ArenaInteractionListener {
  * and smooth WeGo playback animations.
  */
 class FilamentArenaController(
-    private val surfaceView: SurfaceView,
+    private val textureView: TextureView,
     private val listener: ArenaInteractionListener
 ) {
     private val choreographer = Choreographer.getInstance()
-    private val displayHelper = DisplayHelper(surfaceView.context)
+    private val displayHelper = DisplayHelper(textureView.context)
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
     val cameraController = ArenaCameraController()
+    private var loggedFirstFrame = false
 
     private lateinit var engine: Engine
     private lateinit var renderer: Renderer
@@ -143,7 +146,7 @@ class FilamentArenaController(
     private var isPinching = false
 
     private val scaleDetector = ScaleGestureDetector(
-        surfaceView.context,
+        textureView.context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
                 isPinching = true
@@ -181,6 +184,10 @@ class FilamentArenaController(
             if (uiHelper.isReadyToRender && renderer.beginFrame(sc, frameTimeNanos)) {
                 renderer.render(view)
                 renderer.endFrame()
+                if (!loggedFirstFrame) {
+                    loggedFirstFrame = true
+                    Log.i("Kalevala3D", "First Filament 3D frame rendered! viewport=${view.viewport.width}x${view.viewport.height}")
+                }
             }
         }
     }
@@ -197,12 +204,27 @@ class FilamentArenaController(
         scene = engine.createScene()
         view = engine.createView()
 
+        val isEmulator = isAndroidEmulator()
         val camEntity = EntityManager.get().create()
         camera = engine.createCamera(camEntity)
-        camera.setExposure(16f, 1f / 125f, 100f)
+        if (isEmulator) {
+            // Brighter exposure for software SwiftShader path (no ACES post-process gamma curve)
+            camera.setExposure(5.6f, 1f / 60f, 200f)
+        } else {
+            // Balanced Nordic twilight exposure for hardware GPUs (e.g. Galaxy S25 Adreno)
+            camera.setExposure(11f, 1f / 100f, 100f)
+        }
 
         view.scene = scene
         view.camera = camera
+        val clearOpts = Renderer.ClearOptions()
+        clearOpts.clear = true
+        clearOpts.setClearColor(0.08, 0.11, 0.17, 1.0)
+        renderer.clearOptions = clearOpts
+        // SwiftShader software GLES in Android Emulator has a known post-processing LUT bug;
+        // keep full ACES post-processing & real-time shadows enabled on physical devices!
+        view.isPostProcessingEnabled = !isEmulator
+        view.isShadowingEnabled = !isEmulator
 
         materials = KalevalaMaterialLibrary(engine)
 
@@ -219,9 +241,10 @@ class FilamentArenaController(
 
         uiHelper.renderCallback = object : UiHelper.RendererCallback {
             override fun onNativeWindowChanged(surface: Surface) {
+                Log.i("Kalevala3D", "onNativeWindowChanged: surface valid=${surface.isValid}")
                 swapChain?.let { engine.destroySwapChain(it) }
                 swapChain = engine.createSwapChain(surface, uiHelper.swapChainFlags)
-                displayHelper.attach(renderer, surfaceView.display)
+                textureView.display?.let { displayHelper.attach(renderer, it) }
             }
 
             override fun onDetachedFromSurface() {
@@ -234,27 +257,25 @@ class FilamentArenaController(
             }
 
             override fun onResized(width: Int, height: Int) {
+                Log.i("Kalevala3D", "onResized: ${width}x${height}")
                 view.viewport = Viewport(0, 0, width, height)
                 val aspect = width.toDouble() / height.coerceAtLeast(1).toDouble()
                 camera.setProjection(45.0, aspect, 0.5, 120.0, Camera.Fov.VERTICAL)
             }
         }
-        uiHelper.attachTo(surfaceView)
+        uiHelper.attachTo(textureView)
     }
 
     private fun setupLightingAndSky() {
-        // Deep Nordic twilight sky backdrop
-        skybox = Skybox.Builder()
-            .color(0.05f, 0.07f, 0.11f, 1f)
-            .build(engine)
-        scene.skybox = skybox
+        // Clear color provides deep Nordic twilight sky backdrop (reliable across hardware & emulator)
+        skybox = null
 
         // Soft 3-band spherical harmonics ambient IBL (cool Nordic sky top, warm earth bounce bottom)
         val sh = floatArrayOf(
-            0.38f, 0.40f, 0.48f,
-            0.05f, 0.06f, 0.10f,
-            0.14f, 0.12f, 0.10f,
-            0.02f, 0.02f, 0.03f,
+            0.65f, 0.68f, 0.78f,
+            0.10f, 0.12f, 0.18f,
+            0.22f, 0.18f, 0.14f,
+            0.04f, 0.04f, 0.05f,
             0.0f, 0.0f, 0.0f,
             0.0f, 0.0f, 0.0f,
             0.0f, 0.0f, 0.0f,
@@ -263,26 +284,26 @@ class FilamentArenaController(
         )
         indirectLight = IndirectLight.Builder()
             .irradiance(3, sh)
-            .intensity(28_000f)
+            .intensity(42_000f)
             .build(engine)
         scene.indirectLight = indirectLight
 
         // Main Nordic golden-hour directional sun with crisp shadows
         val sunEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(1.0f, 0.91f, 0.78f)
-            .intensity(95_000f)
-            .direction(-0.42f, -0.82f, -0.38f)
+            .color(1.0f, 0.93f, 0.82f)
+            .intensity(120_000f)
+            .direction(-0.40f, -0.82f, -0.40f)
             .castShadows(true)
             .build(engine, sunEntity)
         scene.addEntity(sunEntity)
         lightEntities.add(sunEntity)
 
-        // Subtle cool rim directional light from the north (-Z) for dramatic silhouettes
+        // Cool rim directional light from the north (-Z) for dramatic silhouettes
         val rimEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(0.55f, 0.78f, 1.0f)
-            .intensity(24_000f)
+            .color(0.62f, 0.82f, 1.0f)
+            .intensity(45_000f)
             .direction(0.35f, -0.55f, 0.75f)
             .castShadows(false)
             .build(engine, rimEntity)
@@ -562,10 +583,10 @@ class FilamentArenaController(
             return e
         }
 
-        val bodyMat = materials.createLitInstance(primaryHex, roughness = 0.58f, metallic = 0.25f)
-        val accentMat = materials.createLitInstance(accentHex, roughness = 0.35f, metallic = 0.72f)
-        val skinMat = materials.createLitInstance(0xFFD8B598, roughness = 0.75f, metallic = 0.02f)
-        val teamBaseMat = materials.createLitInstance(teamHex, roughness = 0.40f, metallic = 0.45f, emissiveHex = teamHex, emissiveIntensity = 0.45f)
+        val bodyMat = materials.createLitInstance(primaryHex, roughness = 0.55f, metallic = 0.12f)
+        val accentMat = materials.createLitInstance(accentHex, roughness = 0.38f, metallic = 0.22f)
+        val skinMat = materials.createLitInstance(0xFFE0BA9B, roughness = 0.75f, metallic = 0.0f)
+        val teamBaseMat = materials.createLitInstance(teamHex, roughness = 0.40f, metallic = 0.15f, emissiveHex = teamHex, emissiveIntensity = 0.55f)
 
         // Base plinth ring
         attachChild(cylinderMesh, teamBaseMat, 0f, 0.01f, 0f, 0.88f, 0.11f, 0.88f)
@@ -784,7 +805,7 @@ class FilamentArenaController(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupTouchHandling() {
-        surfaceView.setOnTouchListener { _, event ->
+        textureView.setOnTouchListener { _, event ->
             scaleDetector.onTouchEvent(event)
             if (isPinching || event.pointerCount > 1) {
                 draggingUnitId = null
@@ -793,8 +814,8 @@ class FilamentArenaController(
             }
 
             val snap = latestSnapshot ?: return@setOnTouchListener true
-            val w = surfaceView.width
-            val h = surfaceView.height
+            val w = textureView.width
+            val h = textureView.height
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -808,7 +829,7 @@ class FilamentArenaController(
 
                     val floorHit = cameraController.screenToFloor(event.x, event.y, w, h, camera)
                     if (floorHit != null) {
-                        val hitFriendly = findNearestUnit(floorHit, snap.battleState, TeamSide.PLAYER, maxRadiusMeters = 1.25f)
+                        val hitFriendly = findNearestUnit(floorHit, snap.battleState, TeamSide.PLAYER, maxRadiusMeters = 1.70f)
                         if (hitFriendly != null) {
                             draggingUnitId = hitFriendly.id
                             listener.onSelectGladiator(hitFriendly.id)
@@ -997,6 +1018,18 @@ class FilamentArenaController(
                     }
                 }
             }
+        }
+
+        private fun isAndroidEmulator(): Boolean {
+            return Build.FINGERPRINT.startsWith("generic") ||
+                Build.FINGERPRINT.startsWith("unknown") ||
+                Build.MODEL.contains("google_sdk") ||
+                Build.MODEL.contains("Emulator") ||
+                Build.MODEL.contains("Android SDK built for") ||
+                Build.HARDWARE.contains("goldfish") ||
+                Build.HARDWARE.contains("ranchu") ||
+                Build.PRODUCT.contains("sdk_gphone") ||
+                Build.PRODUCT.contains("emulator")
         }
     }
 }
