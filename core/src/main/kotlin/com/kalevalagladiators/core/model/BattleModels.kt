@@ -74,7 +74,12 @@ data class GladiatorState(
     val magicDamageMultiplier: Float = 1.0f,
     val bonusBlockArmor: Int = 0,
     val activeVerse: ActiveVerseState? = null,
-    val statuses: List<ActiveStatus> = emptyList()
+    val statuses: List<ActiveStatus> = emptyList(),
+    /** Exact details when knocked out (hp can go negative to show overkill!). */
+    val lastFatalBlowEn: String? = null,
+    val battleInjurySeverity: InjurySeverity = InjurySeverity.NONE,
+    val battleInjuryCycles: Int = 0,
+    val rosterId: String? = null
 ) {
     val isAlive: Boolean get() = hp > 0
     val isKnockedDown: Boolean get() = statuses.any { it.type == StatusEffectType.KNOCKED_DOWN }
@@ -278,6 +283,15 @@ sealed class BattleEvent {
     ) : BattleEvent()
 }
 
+data class AbilityModifierBreakdown(
+    val ability: AbilityDefinition,
+    val effectiveRangeSubCells: Int,
+    val effectiveDamageOrHeal: Int,
+    val effectiveArmorGrant: Int,
+    val effectiveCritPct: Int,
+    val activeModifiers: List<String>
+)
+
 object GladiatorFactory {
 
     fun create(
@@ -288,7 +302,15 @@ object GladiatorFactory {
         team: TeamSide,
         position: SubCell,
         age: Int = 22,
-        loadout: EquipmentLoadout = EquipmentLoadout()
+        loadout: EquipmentLoadout = EquipmentLoadout(),
+        trainedStr: Int = 0,
+        trainedAgi: Int = 0,
+        trainedInt: Int = 0,
+        trainedVit: Int = 0,
+        trainedSpirit: Int = 0,
+        hasBattleScar: Boolean = false,
+        legacies: List<GuildLegacy> = emptyList(),
+        rosterId: String? = null
     ): GladiatorState {
         val race = DefaultContentRegistry.races.getValue(raceId)
         val cls = DefaultContentRegistry.classes.getValue(classId)
@@ -305,10 +327,18 @@ object GladiatorFactory {
         val itemMagicBonus = equippedItems.sumOf { it.magicDamageBonusPct.toDouble() }.toFloat()
         val itemBlockArmor = equippedItems.sumOf { it.bonusBlockArmor }
 
-        val vit = (cls.baseVit + race.vitBonus).coerceAtLeast(2)
-        val spirit = (cls.baseSpirit + race.spiritBonus).coerceAtLeast(2)
-        val maxHp = cls.baseHp + race.vitBonus * 4 + itemHp
-        val maxVaki = cls.baseVaki + race.spiritBonus * 2 + itemVaki
+        // Permanent Guild Legacies earned from retired veterans
+        val legacyHp = legacies.filter { it.bonusType == LegacyBonusType.GUILD_HP }.sumOf { it.bonusValue }
+        val legacyArmor = legacies.filter { it.bonusType == LegacyBonusType.GUILD_ARMOR }.sumOf { it.bonusValue }
+        val legacyVaki = legacies.filter { it.bonusType == LegacyBonusType.GUILD_VAKI }.sumOf { it.bonusValue }
+        val legacyMagic = legacies.filter { it.bonusType == LegacyBonusType.GUILD_MAGIC_PCT }.sumOf { it.bonusValue } / 100f
+        val legacyCrit = legacies.filter { it.bonusType == LegacyBonusType.GUILD_CRIT_PCT }.sumOf { it.bonusValue } / 100f
+
+        val scarPenalty = if (hasBattleScar) 1 else 0
+        val vit = (cls.baseVit + race.vitBonus + trainedVit - scarPenalty).coerceAtLeast(2)
+        val spirit = (cls.baseSpirit + race.spiritBonus + trainedSpirit).coerceAtLeast(2)
+        val maxHp = (cls.baseHp + (race.vitBonus + trainedVit) * 4 + itemHp + legacyHp - if (hasBattleScar) 4 else 0).coerceAtLeast(20)
+        val maxVaki = (cls.baseVaki + (race.spiritBonus + trainedSpirit) * 2 + itemVaki + legacyVaki).coerceAtLeast(6)
 
         val combinedAbilities = LinkedHashSet<AbilityId>(cls.abilityIds)
         for (item in equippedItems) {
@@ -325,12 +355,12 @@ object GladiatorFactory {
             position = position,
             hp = maxHp,
             maxHp = maxHp,
-            baseArmor = cls.baseArmor + itemArmor,
+            baseArmor = cls.baseArmor + itemArmor + legacyArmor,
             vaki = maxVaki,
             maxVaki = maxVaki,
-            str = (cls.baseStr + race.strBonus).coerceAtLeast(2),
-            agi = (cls.baseAgi + race.agiBonus).coerceAtLeast(2),
-            intel = (cls.baseInt + race.intBonus).coerceAtLeast(2),
+            str = (cls.baseStr + race.strBonus + trainedStr - scarPenalty).coerceAtLeast(2),
+            agi = (cls.baseAgi + race.agiBonus + trainedAgi).coerceAtLeast(2),
+            intel = (cls.baseInt + race.intBonus + trainedInt).coerceAtLeast(2),
             vit = vit,
             spirit = spirit,
             weight = (race.baseWeight + cls.weightBonus + itemWeight).coerceAtLeast(4),
@@ -340,9 +370,35 @@ object GladiatorFactory {
             loadout = loadout,
             weaponBonusDamage = itemDmg,
             weaponBonusReach = itemReach,
-            bonusCritChance = itemCrit,
-            magicDamageMultiplier = 1.0f + itemMagicBonus,
-            bonusBlockArmor = itemBlockArmor
+            bonusCritChance = itemCrit + legacyCrit,
+            magicDamageMultiplier = 1.0f + itemMagicBonus + legacyMagic,
+            bonusBlockArmor = itemBlockArmor,
+            rosterId = rosterId
         )
     }
+
+    fun fromRoster(
+        battleId: String,
+        member: RosterGladiator,
+        team: TeamSide,
+        position: SubCell,
+        legacies: List<GuildLegacy> = emptyList()
+    ): GladiatorState = create(
+        id = battleId,
+        name = member.name,
+        raceId = member.raceId,
+        classId = member.classId,
+        team = team,
+        position = position,
+        age = member.age,
+        loadout = member.loadout,
+        trainedStr = member.trainedStr,
+        trainedAgi = member.trainedAgi,
+        trainedInt = member.trainedInt,
+        trainedVit = member.trainedVit,
+        trainedSpirit = member.trainedSpirit,
+        hasBattleScar = member.injurySeverity == InjurySeverity.BATTLE_SCAR,
+        legacies = legacies,
+        rosterId = member.id
+    )
 }

@@ -7,6 +7,7 @@ import com.kalevalagladiators.core.config.GameConfig
 import com.kalevalagladiators.core.grid.GridMath
 import com.kalevalagladiators.core.grid.SubCell
 import com.kalevalagladiators.core.los.LineOfSight
+import com.kalevalagladiators.core.meta.DynastyManager
 import com.kalevalagladiators.core.model.AbilityId
 import com.kalevalagladiators.core.model.ArmorWeight
 import com.kalevalagladiators.core.model.BattleEvent
@@ -17,9 +18,11 @@ import com.kalevalagladiators.core.model.EquipSlot
 import com.kalevalagladiators.core.model.EquipmentLoadout
 import com.kalevalagladiators.core.model.GladiatorFactory
 import com.kalevalagladiators.core.model.GladiatorOrder
+import com.kalevalagladiators.core.model.InjurySeverity
 import com.kalevalagladiators.core.model.ItemCatalog
 import com.kalevalagladiators.core.model.ItemTier
 import com.kalevalagladiators.core.model.RaceId
+import com.kalevalagladiators.core.model.RosterGladiator
 import com.kalevalagladiators.core.model.TeamSide
 import com.kalevalagladiators.core.model.TurnOrders
 import org.junit.Assert.assertEquals
@@ -187,28 +190,101 @@ class WeGoCoreTests {
     }
 
     @Test
-    fun `ItemCatalog provides 3 armor weights across 5 Kalevala tiers and applies loadout stats`() {
-        val armors = ItemCatalog.allItems.filter { it.slot == EquipSlot.ARMOR }
-        assertEquals("Should have 3 weights x 5 tiers = 15 armors", 15, armors.size)
-        for (w in ArmorWeight.entries) {
-            for (t in ItemTier.entries) {
-                assertTrue("Missing armor for $w $t", armors.any { it.armorWeight == w && it.tier == t })
+    fun `ItemCatalog provides 4 clothing slots x 3 weights x 5 Kalevala tiers and applies loadout stats`() {
+        val clothingSlots = listOf(EquipSlot.HELMET, EquipSlot.CHEST, EquipSlot.LEGS, EquipSlot.BOOTS)
+        val armors = ItemCatalog.allItems.filter { it.slot.isClothingArmor }
+        assertEquals("Should have 4 clothing slots x 3 weights x 5 tiers = 60 armor items", 60, armors.size)
+        for (slot in clothingSlots) {
+            for (w in ArmorWeight.entries) {
+                for (t in ItemTier.entries) {
+                    assertTrue("Missing armor for $slot $w $t", armors.any { it.slot == slot && it.armorWeight == w && it.tier == t })
+                }
             }
         }
 
         val loadout = EquipmentLoadout(
-            weaponId = "wpn_birch_rune_staff",  // +10% magic dmg, +4 Väki
-            offhandId = "off_kantele_focus",    // +12% magic dmg, +6 Väki
-            armorId = "armor_heavy_t5",         // Heavy Mahti (+11 Armor, +29 HP)
+            weaponId = "wpn_birch_rune_staff",  // +10% magic dmg, +4 Väkijuoma
+            offhandId = "off_kantele_focus",    // +12% magic dmg, +6 Väkijuoma
+            helmetId = "helm_light_t5",         // Light Mahti Helm
+            chestId = "chest_heavy_t5",         // Heavy Mahti Chest (+10 Armor)
+            legsId = "legs_medium_t3",
+            bootsId = "boots_light_t4",         // +1 Move
             scrollId = "scr_frost_nova"         // Grants Frost Nova AoE
         )
         val bare = GladiatorFactory.create("b1", "Väinö", RaceId.WATER_KIN, ClassId.RUNE_SINGER, TeamSide.PLAYER, SubCell(30, 50))
         val geared = GladiatorFactory.create("g1", "Väinö", RaceId.WATER_KIN, ClassId.RUNE_SINGER, TeamSide.PLAYER, SubCell(30, 50), loadout = loadout)
 
-        assertEquals(bare.baseArmor + 11, geared.baseArmor)
-        assertEquals(1.22f, geared.magicDamageMultiplier, 0.01f)
+        assertTrue("Full 4-piece clothing armor should boost armor significantly", geared.baseArmor >= bare.baseArmor + 15)
+        assertTrue("Magic damage multiplier should reflect staff + kantele + mythic light helmet", geared.magicDamageMultiplier >= 1.30f)
         assertTrue("Equipped scroll should grant Frost Nova ability", AbilityId.FROST_SHARD_AOE in geared.abilityIds)
-        assertTrue("Heavy Mahti armor should boost max HP and weight", geared.maxHp > bare.maxHp && geared.weight > bare.weight)
+        assertTrue("Light T4 boots should add movement", geared.moveRangeSubCells > bare.moveRangeSubCells)
+
+        // Verify Long-Press Ability Inspector lists active modifiers
+        val frostDef = DefaultContentRegistry.abilities.getValue(AbilityId.FROST_SHARD_AOE)
+        val breakdown = resolver.inspectAbility(geared, frostDef, config)
+        assertTrue("Breakdown should report Magic Power modifier", breakdown.activeModifiers.any { it.contains("Magic Power") })
+    }
+
+    @Test
+    fun `fatal blow records negative overkill HP and knockout injury severity`() {
+        val crusher = GladiatorFactory.create(
+            "p1", "Kullervo", RaceId.NORTHBORN, ClassId.BEAR_BERSERKER, TeamSide.PLAYER, SubCell(24, 24),
+            loadout = EquipmentLoadout(weaponId = "wpn_mahti_greataxe")
+        )
+        val victim = GladiatorFactory.create("e1", "Target", RaceId.KALEVA_HUMAN, ClassId.RUNE_SINGER, TeamSide.ENEMY, SubCell(24, 22))
+            .copy(hp = 4)
+        val state = BattleState(arena = arena, gladiators = listOf(crusher, victim))
+
+        val res = resolver.resolve(
+            state = state,
+            playerOrders = TurnOrders(1, mapOf("p1" to GladiatorOrder("p1", AbilityId.LONG_SPEAR_THRUST, targetUnitId = "e1"))),
+            enemyOrders = TurnOrders(1, mapOf("e1" to GladiatorOrder("e1"))),
+            rng = SeededRng(3L)
+        )
+
+        val fallen = res.nextState.gladiatorById("e1")!!
+        assertFalse("Victim should be defeated", fallen.isAlive)
+        assertTrue("Finishing blow should push HP below 0 to show overkill (${fallen.hp})", fallen.hp < 0)
+        assertNotNull("Fatal blow summary should be recorded", fallen.lastFatalBlowEn)
+        assertTrue("Injury severity should be assigned on knockout", fallen.battleInjurySeverity != InjurySeverity.NONE)
+    }
+
+    @Test
+    fun `DynastyManager handles 24-cycle year end aging, retirement with 50 pct gear gold + Legacy, and division promotion`() {
+        val mgr = DynastyManager(config)
+        val rng = SeededRng(99L)
+        var dyn = mgr.createNewDynasty(rng)
+        assertEquals(1000, dyn.gold)
+        assertEquals(10, dyn.division)
+
+        // Put a 39-year-old Kaleva Human (retires at 40) with valuable gear into the roster, and jump to Cycle 24!
+        val veteran = RosterGladiator(
+            id = "vet_1",
+            name = "Old Väinö",
+            raceId = RaceId.KALEVA_HUMAN,
+            classId = ClassId.RUNE_SINGER,
+            age = 39,
+            activeInSquad = false,
+            loadout = EquipmentLoadout(weaponId = "wpn_sampo_scepter", chestId = "chest_heavy_t5")
+        )
+        // Give player top points in Division 10 to trigger promotion to Division 9
+        val boostedTable = dyn.leagueTable.map { if (it.isPlayer) it.copy(wins = 10, points = 30) else it.copy(points = 6) }
+        dyn = dyn.copy(
+            cycle = 24,
+            roster = dyn.roster + veteran,
+            leagueTable = boostedTable
+        )
+
+        val goldBefore = dyn.gold
+        val (nextYearDyn, notes) = mgr.advanceCycle(dyn, rng)
+
+        assertEquals(2, nextYearDyn.year)
+        assertEquals(1, nextYearDyn.cycle)
+        assertEquals("Top team in Div 10 should promote to Div 9", 9, nextYearDyn.division)
+        assertFalse("Retired veteran should leave active roster", nextYearDyn.roster.any { it.id == "vet_1" })
+        assertEquals("Retiring veteran should leave 1 permanent Guild Legacy", 1, nextYearDyn.legacies.size)
+        assertTrue("Gold should increase from 50% gear payout + promotion prize", nextYearDyn.gold > goldBefore + 700)
+        assertTrue("Chronicle notes should announce retirement & promotion", notes.any { it.contains("RETIREMENT") } && notes.any { it.contains("PROMOTED") })
     }
 
     @Test

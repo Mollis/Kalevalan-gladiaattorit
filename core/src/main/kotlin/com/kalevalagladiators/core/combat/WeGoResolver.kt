@@ -7,6 +7,7 @@ import com.kalevalagladiators.core.los.LineOfSight
 import com.kalevalagladiators.core.model.AbilityCategory
 import com.kalevalagladiators.core.model.AbilityDefinition
 import com.kalevalagladiators.core.model.AbilityId
+import com.kalevalagladiators.core.model.AbilityModifierBreakdown
 import com.kalevalagladiators.core.model.ActiveStatus
 import com.kalevalagladiators.core.model.ActiveVerseState
 import com.kalevalagladiators.core.model.BattleEvent
@@ -15,6 +16,8 @@ import com.kalevalagladiators.core.model.BattleStatus
 import com.kalevalagladiators.core.model.DefaultContentRegistry
 import com.kalevalagladiators.core.model.GladiatorOrder
 import com.kalevalagladiators.core.model.GladiatorState
+import com.kalevalagladiators.core.model.InjurySeverity
+import com.kalevalagladiators.core.model.RaceId
 import com.kalevalagladiators.core.model.StatusEffectType
 import com.kalevalagladiators.core.model.TeamSide
 import com.kalevalagladiators.core.model.TurnOrders
@@ -112,7 +115,7 @@ class WeGoResolver(
                     if (target.position.chebyshevDistanceTo(center) <= ab.aoeRadiusSubCells) {
                         val rawDmg = (((ab.baseDamage + caster.spirit / 2) * mult) * caster.magicDamageMultiplier).roundToInt()
                         val dmg = applyDamage(target, rawDmg, isMagic = true, config = config)
-                        val updatedTarget = target.copy(hp = (target.hp - dmg).coerceAtLeast(0))
+                        val updatedTarget = applyDamageAndInjury(target, dmg, "${caster.name}'s ${ab.displayNameEn}", rng)
                         units[otherId] = updatedTarget
                         affected.add(otherId)
                         totalDmg += dmg
@@ -122,7 +125,7 @@ class WeGoResolver(
                                     phase = 0,
                                     unitId = updatedTarget.id,
                                     unitName = updatedTarget.name,
-                                    summaryEn = "${updatedTarget.name} falls to ${caster.name}'s ${ab.displayNameEn}!"
+                                    summaryEn = "${updatedTarget.name} falls to ${caster.name}'s ${ab.displayNameEn} (${updatedTarget.hp} HP, ${updatedTarget.battleInjurySeverity.labelEn})!"
                                 )
                             )
                         } else {
@@ -433,7 +436,7 @@ class WeGoResolver(
                                 if (target.position.chebyshevDistanceTo(center) <= ab.aoeRadiusSubCells) {
                                     val raw = ((ab.baseDamage + currentActor.intel / 2) * currentActor.magicDamageMultiplier).roundToInt()
                                     val dmg = applyDamage(target, raw, isMagic = true, config = config)
-                                    var updated = target.copy(hp = (target.hp - dmg).coerceAtLeast(0))
+                                    var updated = applyDamageAndInjury(target, dmg, "${currentActor.name}'s ${ab.displayNameEn}", rng)
                                     if (ab.appliesSnare && updated.isAlive) {
                                         updated = updated.copy(
                                             statuses = updated.statuses + ActiveStatus(StatusEffectType.SNARED, turnsRemaining = 1)
@@ -448,7 +451,7 @@ class WeGoResolver(
                                                 phase = 1,
                                                 unitId = updated.id,
                                                 unitName = updated.name,
-                                                summaryEn = "${updated.name} is defeated by ${currentActor.name}'s ${ab.displayNameEn}!"
+                                                summaryEn = "${updated.name} falls to ${currentActor.name}'s ${ab.displayNameEn} (${updated.hp} HP, ${updated.battleInjurySeverity.labelEn})!"
                                             )
                                         )
                                     } else {
@@ -750,7 +753,7 @@ class WeGoResolver(
         val finalDmg = applyDamage(target, rawDmg, isMagic = isMagic, config = config)
         val blockedAmt = (rawDmg - finalDmg).coerceAtLeast(0)
 
-        var updatedTarget = target.copy(hp = (target.hp - finalDmg).coerceAtLeast(0))
+        var updatedTarget = applyDamageAndInjury(target, finalDmg, "${attacker.name}'s ${ability.displayNameEn}", rng)
 
         // Shove
         var shovedTo: SubCell? = null
@@ -825,7 +828,7 @@ class WeGoResolver(
                     phase = 1,
                     unitId = updatedTarget.id,
                     unitName = updatedTarget.name,
-                    summaryEn = "${updatedTarget.name} is defeated!"
+                    summaryEn = "${updatedTarget.name} is knocked out (${updatedTarget.hp} HP • ${updatedTarget.battleInjurySeverity.labelEn})!"
                 )
             )
         } else {
@@ -1217,6 +1220,154 @@ class WeGoResolver(
                 calloutTextEn = callout,
                 summaryEn = "${spotter.name} warns ${warnedAlly.name}: $callout (+${config.telegraphWarnArmorBonus} Armor vs. next turn's magic)"
             )
+        )
+    }
+
+    /**
+     * Long-Press Ability Inspector: lists base properties + EVERY active attribute, gear, buff,
+     * and Runolaulu/Mahtisäe modifier affecting [ability] for [unit] right now!
+     */
+    fun inspectAbility(
+        unit: GladiatorState,
+        ability: AbilityDefinition,
+        config: GameConfig = GameConfig()
+    ): AbilityModifierBreakdown {
+        val mods = ArrayList<String>()
+
+        val effectiveRange = if (ability.category == AbilityCategory.MELEE) {
+            if (unit.weaponBonusReach > 0) mods.add("Weapon Reach: +${unit.weaponBonusReach} sub-cells")
+            ability.maxRangeSubCells + unit.weaponBonusReach
+        } else {
+            ability.maxRangeSubCells
+        }
+
+        // Verse / Mahtisäe escalation check
+        val nextVerseLvl = if (ability.scalesWithMahtisae) {
+            val cur = unit.activeVerse
+            if (cur != null && cur.abilityId == ability.id) (cur.verseLevel + 1).coerceAtMost(3) else 1
+        } else 1
+        val verseMult = if (ability.scalesWithMahtisae) mahtisaeMultiplier(nextVerseLvl, config) else 1f
+        if (ability.scalesWithMahtisae) {
+            val tag = verseLabel(nextVerseLvl)
+            mods.add("Runolaulu Escalation: Next cast = $tag (${(verseMult * 100).roundToInt()}%)")
+        }
+
+        var effVal = 0
+        when {
+            ability.baseDamage > 0 -> {
+                val attrName: String
+                val attrBonus: Int
+                when (ability.category) {
+                    AbilityCategory.RANGED -> {
+                        attrName = "AGI/2"; attrBonus = unit.agi / 2
+                    }
+                    AbilityCategory.SPELL, AbilityCategory.RUNOLAULU_PREPARATORY -> {
+                        attrName = "INT/SPI"; attrBonus = (if (ability.category == AbilityCategory.RUNOLAULU_PREPARATORY) unit.spirit else unit.intel) / 2
+                    }
+                    else -> {
+                        attrName = "STR/2"; attrBonus = unit.str / 2
+                    }
+                }
+                mods.add("Attribute Scaling ($attrName): +$attrBonus")
+                var raw = (ability.baseDamage + attrBonus).toFloat()
+                if ((ability.category == AbilityCategory.MELEE || ability.category == AbilityCategory.RANGED) && unit.weaponBonusDamage > 0) {
+                    raw += unit.weaponBonusDamage
+                    mods.add("Equipped Weapon: +${unit.weaponBonusDamage} Dmg")
+                }
+                if (ability.damageRatioOverride != 1.0f) {
+                    raw *= ability.damageRatioOverride
+                    mods.add("Skill Multiplier: ${(ability.damageRatioOverride * 100).roundToInt()}%")
+                }
+                if ((ability.category == AbilityCategory.SPELL || ability.category == AbilityCategory.RUNOLAULU_PREPARATORY) && unit.magicDamageMultiplier > 1.001f) {
+                    val pct = ((unit.magicDamageMultiplier - 1f) * 100f).roundToInt()
+                    raw *= unit.magicDamageMultiplier
+                    mods.add("Gear & Legacy Magic Power: +$pct%")
+                }
+                raw *= verseMult
+                effVal = raw.roundToInt()
+            }
+            ability.baseHeal > 0 -> {
+                val spiBonus = unit.spirit / 2
+                mods.add("Spirit Scaling (SPI/2): +$spiBonus HP")
+                effVal = ((ability.baseHeal + spiBonus) * verseMult).roundToInt()
+            }
+        }
+
+        val effArmor = when {
+            ability.category == AbilityCategory.DEFENSE -> {
+                if (unit.bonusBlockArmor > 0) mods.add("Equipped Shield Block: +${unit.bonusBlockArmor} Armor")
+                mods.add("Guard Stance: -${(config.blockDamageReductionRatio * 100).roundToInt()}% incoming damage")
+                ability.armorGrant + unit.bonusBlockArmor
+            }
+            ability.armorGrant > 0 -> {
+                (ability.armorGrant * verseMult).roundToInt().coerceAtLeast(ability.armorGrant)
+            }
+            else -> 0
+        }
+
+        if (unit.hasStatus(StatusEffectType.WAR_CHANT)) {
+            mods.add("Active Kantele War-Chant: +10% Hit, +3 Collision Power")
+        }
+        if (unit.isTelegraphWarned) {
+            mods.add("INT Telegraph Warning Active: +${config.telegraphWarnArmorBonus} Armor vs Magic")
+        }
+        if (unit.isSnared) {
+            mods.add("Snared: Movement halved")
+        }
+        if (ability.shoveSubCells > 0) mods.add("Shove Force: ${ability.shoveSubCells} sub-cell(s) (forces Concentration check)")
+        if (ability.knockdownChance > 0f) mods.add("Knockdown Chance: ${(ability.knockdownChance * 100).roundToInt()}% (breaks Runolaulu instantly)")
+        if (ability.requiresLoS) mods.add("Line of Sight: Partial cover reduces Hit%; Crit can bypass cover")
+
+        val critPct = ((config.baseCritChance + ability.critChanceBonus + unit.bonusCritChance + (unit.agi - 6) * 0.012f)
+            .coerceIn(0.05f, 0.70f) * 100f).roundToInt()
+        if (unit.bonusCritChance > 0f) {
+            mods.add("Gear & Legacy Crit: +${(unit.bonusCritChance * 100).roundToInt()}%")
+        }
+
+        return AbilityModifierBreakdown(
+            ability = ability,
+            effectiveRangeSubCells = effectiveRange,
+            effectiveDamageOrHeal = effVal,
+            effectiveArmorGrant = effArmor,
+            effectiveCritPct = critPct,
+            activeModifiers = mods
+        )
+    }
+
+    /**
+     * Applies damage allowing HP to drop below 0 (overkill) so defeated units can be inspected!
+     * Automatically rolls No-Permadeath Injury severity (Battle Scar / Wounded / Severe Injury).
+     */
+    private fun applyDamageAndInjury(
+        target: GladiatorState,
+        damage: Int,
+        sourceLabel: String,
+        rng: SeededRng
+    ): GladiatorState {
+        val nextHp = target.hp - damage
+        if (nextHp > 0) {
+            return target.copy(hp = nextHp)
+        }
+        // Only roll knockout injury once when crossing <= 0
+        if (!target.isAlive) {
+            return target.copy(hp = nextHp)
+        }
+
+        val overkill = -nextHp // 0, 1, 2, ...
+        val northbornFastHeal = if (target.raceId == RaceId.NORTHBORN) 1 else 0
+        val (severity, rawCycles) = when {
+            overkill >= 22 -> InjurySeverity.SEVERE_INJURY to rng.nextInt(6, 9) // 3-4 months (6-8 cycles)
+            overkill >= 10 -> InjurySeverity.WOUNDED to rng.nextInt(2, 5)       // 1-2 months (2-4 cycles)
+            else -> InjurySeverity.BATTLE_SCAR to rng.nextInt(1, 4)             // 2-6 weeks (1-3 cycles)
+        }
+        val finalCycles = (rawCycles - northbornFastHeal).coerceAtLeast(1)
+        val fatalText = "$sourceLabel dealt $damage dmg → $nextHp HP (${severity.labelEn}, ${finalCycles * 2}w recovery)"
+
+        return target.copy(
+            hp = nextHp,
+            lastFatalBlowEn = fatalText,
+            battleInjurySeverity = severity,
+            battleInjuryCycles = finalCycles
         )
     }
 

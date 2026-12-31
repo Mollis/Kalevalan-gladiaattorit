@@ -755,13 +755,13 @@ class FilamentArenaController(
             setEntityTRS(destRingEntity, destWorld.x, 0.055f, destWorld.z, 0f, 0.56f, 1f, 0.56f)
         }
 
-        // Targeted unit ring & live 3D Line-of-Sight ray!
+        // Targeted or inspected unit ring & live 3D Line-of-Sight ray (supports fallen units too!)
         val targetUnit = snapshot.targetedUnitId?.let { state.gladiatorById(it) }
-        if (targetUnit != null && targetUnit.isAlive) {
+        if (targetUnit != null) {
             val tgtWorld = GridMath.subCellToWorld(targetUnit.position, state.config)
             setEntityTRS(targetRingEntity, tgtWorld.x, 0.055f, tgtWorld.z, 0f, 0.68f, 1f, 0.68f)
 
-            if (selected != null && selected.isAlive && selected.id != targetUnit.id) {
+            if (targetUnit.isAlive && selected != null && selected.isAlive && selected.id != targetUnit.id) {
                 val selWorld = GridMath.subCellToWorld(selected.position, state.config)
                 val dx = tgtWorld.x - selWorld.x
                 val dz = tgtWorld.z - selWorld.z
@@ -900,7 +900,9 @@ class FilamentArenaController(
                     if (!movedBeyondTap) {
                         val floorHit = cameraController.screenToFloor(event.x, event.y, w, h, camera)
                         if (floorHit != null) {
-                            val hitUnit = findNearestUnit(floorHit, snap.battleState, teamFilter = null, maxRadiusMeters = 1.35f)
+                            // Prefer alive unit under tap, but ALSO allow tapping fallen/knocked-out gladiators to inspect overkill & injury!
+                            val hitUnit = findNearestUnit(floorHit, snap.battleState, teamFilter = null, maxRadiusMeters = 1.40f, includeDefeated = false)
+                                ?: findNearestUnit(floorHit, snap.battleState, teamFilter = null, maxRadiusMeters = 1.45f, includeDefeated = true)
                             if (hitUnit != null) {
                                 listener.onTapEnemyOrAlly(hitUnit.id)
                             } else {
@@ -921,11 +923,17 @@ class FilamentArenaController(
         floorPos: WorldPos,
         state: BattleState,
         teamFilter: TeamSide?,
-        maxRadiusMeters: Float
+        maxRadiusMeters: Float,
+        includeDefeated: Boolean = false
     ): GladiatorState? {
         var best: GladiatorState? = null
         var bestDist = maxRadiusMeters
-        for (u in state.aliveGladiators(teamFilter)) {
+        val pool = if (includeDefeated) {
+            state.gladiators.filter { teamFilter == null || it.team == teamFilter }
+        } else {
+            state.aliveGladiators(teamFilter)
+        }
+        for (u in pool) {
             val uw = GridMath.subCellToWorld(u.position, state.config)
             val d = hypot((uw.x - floorPos.x).toDouble(), (uw.z - floorPos.z).toDouble()).toFloat()
             if (d < bestDist) {

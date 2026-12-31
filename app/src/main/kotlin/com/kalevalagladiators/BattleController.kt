@@ -13,30 +13,27 @@ import com.kalevalagladiators.core.grid.GridMath
 import com.kalevalagladiators.core.grid.SubCell
 import com.kalevalagladiators.core.los.LoSResult
 import com.kalevalagladiators.core.los.LineOfSight
+import com.kalevalagladiators.core.meta.DynastyManager
 import com.kalevalagladiators.core.model.AbilityCategory
-import com.kalevalagladiators.core.model.AbilityDefinition
 import com.kalevalagladiators.core.model.AbilityId
+import com.kalevalagladiators.core.model.AbilityModifierBreakdown
 import com.kalevalagladiators.core.model.ArenaDefinition
 import com.kalevalagladiators.core.model.BattleEvent
 import com.kalevalagladiators.core.model.BattleState
 import com.kalevalagladiators.core.model.BattleStatus
-import com.kalevalagladiators.core.model.ClassId
 import com.kalevalagladiators.core.model.DefaultContentRegistry
+import com.kalevalagladiators.core.model.DynastyState
 import com.kalevalagladiators.core.model.EquipSlot
-import com.kalevalagladiators.core.model.EquipmentLoadout
 import com.kalevalagladiators.core.model.GladiatorFactory
 import com.kalevalagladiators.core.model.GladiatorOrder
 import com.kalevalagladiators.core.model.GladiatorState
-import com.kalevalagladiators.core.model.ItemCatalog
-import com.kalevalagladiators.core.model.RaceId
+import com.kalevalagladiators.core.model.RosterGladiator
 import com.kalevalagladiators.core.model.TargetMode
 import com.kalevalagladiators.core.model.TeamSide
+import com.kalevalagladiators.core.model.TrainableStat
 import com.kalevalagladiators.core.model.TurnOrders
-import com.kalevalagladiators.data.CampSaveData
 import com.kalevalagladiators.data.SaveRepository
-import com.kalevalagladiators.data.SavedGladiatorSlot
 import com.kalevalagladiators.render.RenderSnapshot
-import kotlin.math.roundToInt
 
 enum class AppScreen {
     SKIRMISH_SETUP,
@@ -44,9 +41,12 @@ enum class AppScreen {
 }
 
 enum class CampTab(val labelEn: String) {
-    ARENA("Arena"),
+    LEAGUE("League"),
+    ROSTER("Roster"),
     ARMORY("Armory"),
-    SHOP("Shop")
+    SHOP("Shop"),
+    TAVERN("Tavern"),
+    LEGACIES("Legacies")
 }
 
 enum class MatchSize(val count: Int, val labelEn: String) {
@@ -61,14 +61,20 @@ data class ResolutionPlayback(
     val events: List<BattleEvent>
 )
 
+data class CharacterSheetModalState(
+    val gladiator: GladiatorState,
+    val rosterInfo: RosterGladiator? = null
+)
+
 /**
- * UI & game-loop state holder bridging the pure Kotlin :core engine with
- * local Camp persistence, Shop/Armory, Google Filament 3D, and Jetpack Compose Portrait UI.
+ * Unified Dynasty & Battle Controller bridging pure Kotlin :core (WeGo engine + DynastyManager)
+ * with local JSON persistence, Google Filament 3D, and Jetpack Compose Portrait UI.
  */
 class BattleController(context: Context? = null) {
 
-    private val saveRepo = context?.let { SaveRepository(it) }
     private val config = GameConfig()
+    private val dynastyManager = DynastyManager(config)
+    private val saveRepo = context?.let { SaveRepository(it) }
     private val resolver = WeGoResolver()
     private val ai = TacticalWeGoAi()
     private var rng = SeededRng(System.currentTimeMillis())
@@ -77,36 +83,30 @@ class BattleController(context: Context? = null) {
 
     var currentScreen by mutableStateOf(AppScreen.SKIRMISH_SETUP)
         private set
-    var activeCampTab by mutableStateOf(CampTab.ARENA)
-    var shopToast by mutableStateOf<String?>(null)
+    var activeCampTab by mutableStateOf(CampTab.LEAGUE)
+    var campToast by mutableStateOf<String?>(null)
 
-    // Persistent Camp Economy, Stash & Squads
-    private val initialSave: CampSaveData = saveRepo?.load() ?: CampSaveData()
-    var gold by mutableStateOf(initialSave.gold)
-        private set
-    var wins by mutableStateOf(initialSave.wins)
-        private set
-    var losses by mutableStateOf(initialSave.losses)
-        private set
-    var stashItemIds by mutableStateOf(initialSave.stashItemIds)
-        private set
-    var playerSquad by mutableStateOf(initialSave.playerSquad)
-        private set
-    var enemySquad by mutableStateOf(initialSave.enemySquad)
+    // Full Persistent Dynasty State (Year, 24 Cycles, Divisions 10->1->Champ, 1000g, Roster, 7-Slot Gear, Legacies)
+    var dynasty by mutableStateOf(
+        saveRepo?.load(dynastyManager) ?: dynastyManager.createNewDynasty(rng)
+    )
         private set
 
-    // Skirmish setup options
+    // Exhibition / Battle config
     var matchSize by mutableStateOf(MatchSize.CLASH_3V3)
     var selectedArenaIndex by mutableStateOf(0)
+    var isCurrentBattleLeagueMatch by mutableStateOf(false)
+        private set
 
     // Live Battle State
-    var battleState by mutableStateOf(createInitialBattleState())
+    var battleState by mutableStateOf(buildBattleStateFromDynasty(isLeague = false))
         private set
     var playerOrders by mutableStateOf<Map<String, GladiatorOrder>>(emptyMap())
         private set
     var selectedGladiatorId by mutableStateOf<String?>(null)
         private set
-    var inspectedEnemyId by mutableStateOf<String?>(null)
+    /** Any inspected unit (alive enemy, fallen enemy, OR fallen ally!) */
+    var inspectedUnitId by mutableStateOf<String?>(null)
         private set
     var activeBannerText by mutableStateOf<String?>(null)
         private set
@@ -120,156 +120,179 @@ class BattleController(context: Context? = null) {
         private set
     private var rewardPaidForCurrentBattle = false
 
+    // Inspector Modals (Long-Press Ability & Full Character Sheet)
+    var inspectedAbilityBreakdown by mutableStateOf<AbilityModifierBreakdown?>(null)
+    var characterSheetModal by mutableStateOf<CharacterSheetModalState?>(null)
+
+    private fun persist() {
+        saveRepo?.save(dynasty)
+    }
+
     // =========================================================================
-    // CAMP, ARMORY & SHOP ACTIONS
+    // DYNASTY CAMP ACTIONS
     // =========================================================================
-    private fun persistCamp() {
-        saveRepo?.save(
-            CampSaveData(
-                gold = gold,
-                wins = wins,
-                losses = losses,
-                stashItemIds = stashItemIds,
-                playerSquad = playerSquad,
-                enemySquad = enemySquad
-            )
-        )
-    }
-
-    fun updatePlayerSlot(index: Int, raceId: RaceId? = null, classId: ClassId? = null) {
-        val list = playerSquad.toMutableList()
-        if (index !in list.indices) return
-        val cur = list[index]
-        list[index] = cur.copy(
-            raceId = raceId ?: cur.raceId,
-            classId = classId ?: cur.classId
-        )
-        playerSquad = list
-        persistCamp()
-    }
-
-    fun updateEnemySlot(index: Int, raceId: RaceId? = null, classId: ClassId? = null) {
-        val list = enemySquad.toMutableList()
-        if (index !in list.indices) return
-        val cur = list[index]
-        list[index] = cur.copy(
-            raceId = raceId ?: cur.raceId,
-            classId = classId ?: cur.classId
-        )
-        enemySquad = list
-        persistCamp()
-    }
-
-    fun previewGladiatorStats(slot: SavedGladiatorSlot): GladiatorState =
-        GladiatorFactory.create(
-            id = "preview",
-            name = slot.name,
-            raceId = slot.raceId,
-            classId = slot.classId,
+    fun previewRosterStats(member: RosterGladiator): GladiatorState =
+        GladiatorFactory.fromRoster(
+            battleId = "preview_${member.id}",
+            member = member,
             team = TeamSide.PLAYER,
             position = SubCell(0, 0),
-            loadout = slot.loadout
+            legacies = dynasty.legacies
         )
 
-    fun buyItem(itemId: String): Boolean {
-        val item = ItemCatalog.byId[itemId] ?: return false
-        if (gold < item.priceGold) {
-            shopToast = "Not enough gold for ${item.displayNameEn} (need ${item.priceGold}g)."
-            return false
-        }
-        gold -= item.priceGold
-        stashItemIds = stashItemIds + item.id
-        shopToast = "Bought ${item.displayNameEn} for ${item.priceGold}g! Equip it in Armory."
-        persistCamp()
-        return true
+    fun openRosterCharacterSheet(member: RosterGladiator) {
+        characterSheetModal = CharacterSheetModalState(
+            gladiator = previewRosterStats(member),
+            rosterInfo = member
+        )
+    }
+
+    fun openBattleCharacterSheet(unitId: String) {
+        val unit = battleState.gladiatorById(unitId) ?: return
+        val rosterInfo = unit.rosterId?.let { rid -> dynasty.roster.firstOrNull { it.id == rid } }
+        characterSheetModal = CharacterSheetModalState(gladiator = unit, rosterInfo = rosterInfo)
+    }
+
+    fun dismissCharacterSheet() {
+        characterSheetModal = null
+    }
+
+    fun inspectAbilityForSelected(abilityId: AbilityId) {
+        val selId = selectedGladiatorId ?: return
+        val unit = battleState.gladiatorById(selId) ?: return
+        val ab = DefaultContentRegistry.abilities[abilityId] ?: return
+        inspectedAbilityBreakdown = resolver.inspectAbility(unit, ab, battleState.config)
+    }
+
+    fun dismissAbilityBreakdown() {
+        inspectedAbilityBreakdown = null
+    }
+
+    fun advanceCalendarCycle() {
+        val (next, notes) = dynastyManager.advanceCycle(dynasty, rng)
+        dynasty = next
+        campToast = notes.firstOrNull() ?: "Advanced 2 weeks → Year ${next.year}, Cycle ${next.cycle}/24."
+        persist()
+    }
+
+    fun hireCandidate(candidateId: String) {
+        val (next, msg) = dynastyManager.hireCandidate(dynasty, candidateId)
+        dynasty = next
+        campToast = msg
+        persist()
+    }
+
+    fun releaseGladiator(gladiatorId: String) {
+        val (next, msg) = dynastyManager.releaseGladiator(dynasty, gladiatorId)
+        dynasty = next
+        campToast = msg
+        persist()
+    }
+
+    fun toggleActiveSquad(gladiatorId: String) {
+        val (next, msg) = dynastyManager.toggleActiveSquad(dynasty, gladiatorId)
+        dynasty = next
+        campToast = msg
+        persist()
+    }
+
+    fun trainGladiator(gladiatorId: String, stat: TrainableStat) {
+        val (next, msg) = dynastyManager.trainGladiator(dynasty, gladiatorId, stat)
+        dynasty = next
+        campToast = msg
+        persist()
+    }
+
+    fun buyItem(itemId: String) {
+        val (next, msg) = dynastyManager.buyItem(dynasty, itemId)
+        dynasty = next
+        campToast = msg
+        persist()
     }
 
     fun sellStashItem(stashIndex: Int) {
-        if (stashIndex !in stashItemIds.indices) return
-        val itemId = stashItemIds[stashIndex]
-        val item = ItemCatalog.byId[itemId] ?: return
-        val refund = (item.priceGold * config.shopSellRatio).roundToInt()
-        val updated = stashItemIds.toMutableList()
-        updated.removeAt(stashIndex)
-        stashItemIds = updated
-        gold += refund
-        shopToast = "Sold ${item.displayNameEn} for +${refund}g."
-        persistCamp()
+        val (next, msg) = dynastyManager.sellStashItem(dynasty, stashIndex)
+        dynasty = next
+        campToast = msg
+        persist()
     }
 
-    fun equipFromStash(squadIndex: Int, stashIndex: Int) {
-        if (squadIndex !in playerSquad.indices || stashIndex !in stashItemIds.indices) return
-        val itemId = stashItemIds[stashIndex]
-        val item = ItemCatalog.byId[itemId] ?: return
+    fun equipFromStash(gladiatorId: String, stashIndex: Int) {
+        val (next, msg) = dynastyManager.equipFromStash(dynasty, gladiatorId, stashIndex)
+        dynasty = next
+        campToast = msg
+        persist()
+    }
 
-        val squadList = playerSquad.toMutableList()
-        val gladiator = squadList[squadIndex]
-        val previouslyEquipped = gladiator.loadout.getSlot(item.slot)
+    fun unequipSlot(gladiatorId: String, slot: EquipSlot) {
+        val (next, msg) = dynastyManager.unequipSlot(dynasty, gladiatorId, slot)
+        dynasty = next
+        campToast = msg
+        persist()
+    }
 
-        val updatedStash = stashItemIds.toMutableList()
-        updatedStash.removeAt(stashIndex)
-        if (previouslyEquipped != null) {
-            updatedStash.add(previouslyEquipped)
+    fun resetDynastySave() {
+        dynasty = saveRepo?.reset(dynastyManager) ?: dynastyManager.createNewDynasty(SeededRng(System.currentTimeMillis()))
+        campToast = "New Dynasty started in Division 10 with ${dynasty.gold} Gold!"
+    }
+
+    // =========================================================================
+    // BATTLE LAUNCH & LOOP
+    // =========================================================================
+    fun startBattle(isLeagueMatch: Boolean) {
+        val availableActive = dynasty.activeGladiators()
+        if (availableActive.isEmpty()) {
+            campToast = "No healthy active gladiators! Activate healthy fighters in Roster or advance cycles to heal."
+            activeCampTab = CampTab.ROSTER
+            return
         }
 
-        squadList[squadIndex] = gladiator.copy(loadout = gladiator.loadout.withSlot(item.slot, item.id))
-        playerSquad = squadList
-        stashItemIds = updatedStash
-        shopToast = "${gladiator.name} equipped ${item.displayNameEn}."
-        persistCamp()
-    }
-
-    fun unequipSlot(squadIndex: Int, slot: EquipSlot) {
-        if (squadIndex !in playerSquad.indices) return
-        val squadList = playerSquad.toMutableList()
-        val gladiator = squadList[squadIndex]
-        val removedId = gladiator.loadout.getSlot(slot) ?: return
-        squadList[squadIndex] = gladiator.copy(loadout = gladiator.loadout.withSlot(slot, null))
-        playerSquad = squadList
-        stashItemIds = stashItemIds + removedId
-        shopToast = "Moved ${ItemCatalog.byId[removedId]?.displayNameEn ?: "item"} to Stash."
-        persistCamp()
-    }
-
-    fun resetCampSave() {
-        val fresh = saveRepo?.reset() ?: CampSaveData()
-        gold = fresh.gold
-        wins = fresh.wins
-        losses = fresh.losses
-        stashItemIds = fresh.stashItemIds
-        playerSquad = fresh.playerSquad
-        enemySquad = fresh.enemySquad
-        shopToast = "Camp reset to ${fresh.gold} Gold."
-    }
-
-    // =========================================================================
-    // ARENA BATTLE LOOP
-    // =========================================================================
-    fun startSkirmish() {
         rng = SeededRng(System.currentTimeMillis())
-        val initial = createInitialBattleState()
+        isCurrentBattleLeagueMatch = isLeagueMatch
+        val initial = buildBattleStateFromDynasty(isLeague = isLeagueMatch)
         battleState = initial
         playerOrders = emptyMap()
         selectedGladiatorId = initial.aliveGladiators(TeamSide.PLAYER).firstOrNull()?.id
-        inspectedEnemyId = null
+        inspectedUnitId = null
+        inspectedAbilityBreakdown = null
+        characterSheetModal = null
         rewardPaidForCurrentBattle = false
         lastBattleGoldEarned = 0
-        activeBannerText = "Turn 1 (${initial.arena.majorGridWidth}×${initial.arena.majorGridHeight}) — Drag to move, pick an action, tap READY."
+
+        val matchLabel = if (isLeagueMatch) {
+            "${dynasty.divisionLabelEn()} Match vs ${dynastyManager.nextLeagueRival(dynasty).name}"
+        } else {
+            "Exhibition (${initial.aliveGladiators(TeamSide.PLAYER).size}v${initial.aliveGladiators(TeamSide.ENEMY).size})"
+        }
+        activeBannerText = "Turn 1 • $matchLabel — Drag to move, long-press any skill for modifiers."
         activeBannerIsTelegraph = false
-        battleLog = listOf("Battle begins at ${initial.arena.displayNameEn} (${matchSize.labelEn})!")
+        battleLog = listOf("Battle begins at ${initial.arena.displayNameEn}: $matchLabel!")
         latestPlayback = null
         currentScreen = AppScreen.ARENA_BATTLE
     }
 
-    fun returnToSetup() {
+    fun returnToCamp() {
+        inspectedAbilityBreakdown = null
+        characterSheetModal = null
         currentScreen = AppScreen.SKIRMISH_SETUP
     }
 
-    fun selectGladiator(unitId: String) {
+    fun onTapAllyCard(unitId: String) {
         val u = battleState.gladiatorById(unitId) ?: return
-        if (u.team == TeamSide.PLAYER && u.isAlive) {
-            selectedGladiatorId = u.id
+        if (u.team == TeamSide.PLAYER) {
+            if (u.isAlive) {
+                selectedGladiatorId = u.id
+                // Clear inspection if it was a previously inspected fallen ally
+                if (inspectedUnitId == u.id) inspectedUnitId = null
+            } else {
+                // Fallen / knocked-out ally IS clickable to inspect negative overkill HP & injury!
+                inspectedUnitId = u.id
+            }
         }
+    }
+
+    fun selectGladiator(unitId: String) {
+        onTapAllyCard(unitId)
     }
 
     fun selectAbility(abilityId: AbilityId) {
@@ -278,7 +301,7 @@ class BattleController(context: Context? = null) {
         if (!unit.isAlive || unit.isKnockedDown) return
         val ab = DefaultContentRegistry.abilities[abilityId] ?: return
         if (unit.vaki < ab.vakiCost) {
-            activeBannerText = "Not enough Väki for ${ab.displayNameEn} (need ${ab.vakiCost}, have ${unit.vaki})."
+            activeBannerText = "Not enough Väkijuoma for ${ab.displayNameEn} (need ${ab.vakiCost}, have ${unit.vaki})."
             activeBannerIsTelegraph = false
             return
         }
@@ -289,21 +312,19 @@ class BattleController(context: Context? = null) {
 
         val autoTargetUnitId = when (ab.targetMode) {
             TargetMode.ENEMY_UNIT -> {
-                val existing = (inspectedEnemyId ?: currentOrder.targetUnitId)?.let { battleState.gladiatorById(it) }
+                val existing = (inspectedUnitId ?: currentOrder.targetUnitId)?.let { battleState.gladiatorById(it) }
                 if (existing != null && existing.isAlive && existing.team == TeamSide.ENEMY) {
                     existing.id
                 } else {
                     enemies.minByOrNull { unit.position.chebyshevDistanceTo(it.position) }?.id
                 }
             }
-            TargetMode.ALLY_UNIT -> {
-                allies.minByOrNull { it.hp }?.id ?: unit.id
-            }
+            TargetMode.ALLY_UNIT -> allies.minByOrNull { it.hp }?.id ?: unit.id
             else -> null
         }
 
         if (ab.targetMode == TargetMode.ENEMY_UNIT && autoTargetUnitId != null) {
-            inspectedEnemyId = autoTargetUnitId
+            inspectedUnitId = autoTargetUnitId
         }
 
         val autoTargetCell = if (ab.targetMode == TargetMode.GROUND_CELL) {
@@ -321,10 +342,17 @@ class BattleController(context: Context? = null) {
 
     fun onTapUnit(unitId: String) {
         val clicked = battleState.gladiatorById(unitId) ?: return
+
+        // Tapping ANY fallen/knocked-out unit (ally or enemy!) opens their overkill & injury inspection card!
+        if (!clicked.isAlive) {
+            inspectedUnitId = clicked.id
+            return
+        }
+
         val selId = selectedGladiatorId
         val selected = selId?.let { battleState.gladiatorById(it) }
 
-        if (clicked.team == TeamSide.PLAYER && clicked.isAlive) {
+        if (clicked.team == TeamSide.PLAYER) {
             val selOrder = selected?.let { playerOrders[it.id] }
             val selAb = selOrder?.abilityId?.let { DefaultContentRegistry.abilities[it] }
             if (selected != null && selAb?.targetMode == TargetMode.ALLY_UNIT && clicked.id != selected.id) {
@@ -335,26 +363,25 @@ class BattleController(context: Context? = null) {
             return
         }
 
-        if (clicked.team == TeamSide.ENEMY && clicked.isAlive) {
-            inspectedEnemyId = clicked.id
-            if (selected != null) {
-                val curOrder = playerOrders[selected.id] ?: GladiatorOrder(selected.id)
-                val abId = curOrder.abilityId ?: selected.abilityIds.firstOrNull { id ->
-                    val d = DefaultContentRegistry.abilities[id]
-                    d != null && d.targetMode == TargetMode.ENEMY_UNIT && selected.vaki >= d.vakiCost
-                }
-                val ab = abId?.let { DefaultContentRegistry.abilities[it] }
-                playerOrders = playerOrders + (selected.id to curOrder.copy(
-                    abilityId = abId,
-                    targetUnitId = if (ab?.targetMode == TargetMode.GROUND_CELL) null else clicked.id,
-                    targetCell = if (ab?.targetMode == TargetMode.GROUND_CELL) clicked.position else curOrder.targetCell
-                ))
+        // Alive Enemy tapped
+        inspectedUnitId = clicked.id
+        if (selected != null && selected.isAlive) {
+            val curOrder = playerOrders[selected.id] ?: GladiatorOrder(selected.id)
+            val abId = curOrder.abilityId ?: selected.abilityIds.firstOrNull { id ->
+                val d = DefaultContentRegistry.abilities[id]
+                d != null && d.targetMode == TargetMode.ENEMY_UNIT && selected.vaki >= d.vakiCost
             }
+            val ab = abId?.let { DefaultContentRegistry.abilities[it] }
+            playerOrders = playerOrders + (selected.id to curOrder.copy(
+                abilityId = abId,
+                targetUnitId = if (ab?.targetMode == TargetMode.GROUND_CELL) null else clicked.id,
+                targetCell = if (ab?.targetMode == TargetMode.GROUND_CELL) clicked.position else curOrder.targetCell
+            ))
         }
     }
 
-    fun dismissEnemyInspection() {
-        inspectedEnemyId = null
+    fun dismissUnitInspection() {
+        inspectedUnitId = null
     }
 
     fun onDragMoveUpdate(unitId: String, desiredCell: SubCell) {
@@ -407,37 +434,31 @@ class BattleController(context: Context? = null) {
         battleState = result.nextState
         playerOrders = emptyMap()
 
-        // Award Gold & update W/L record once battle finishes
         if (result.nextState.status != BattleStatus.PLANNING && !rewardPaidForCurrentBattle) {
             rewardPaidForCurrentBattle = true
-            val earned = when (result.nextState.status) {
-                BattleStatus.PLAYER_VICTORY -> {
-                    wins++
-                    if (matchSize == MatchSize.CLASH_3V3) config.winReward3v3Gold else config.winReward1v1Gold
-                }
-                BattleStatus.ENEMY_VICTORY -> {
-                    losses++
-                    config.lossParticipationGold
-                }
-                else -> config.lossParticipationGold
-            }
+            val playerUnits = result.nextState.gladiators.filter { it.team == TeamSide.PLAYER }
+            val (nextDyn, earned) = dynastyManager.recordBattleOutcome(
+                state = dynasty,
+                isLeagueMatch = isCurrentBattleLeagueMatch,
+                playerWon = result.nextState.status == BattleStatus.PLAYER_VICTORY,
+                playerBattleUnits = playerUnits,
+                matchCount = playerUnits.size,
+                rng = rng
+            )
+            dynasty = nextDyn
             lastBattleGoldEarned = earned
-            gold += earned
-            persistCamp()
+            persist()
         }
 
         val curSel = selectedGladiatorId?.let { result.nextState.gladiatorById(it) }
         if (curSel == null || !curSel.isAlive) {
             selectedGladiatorId = result.nextState.aliveGladiators(TeamSide.PLAYER).firstOrNull()?.id
         }
-        val curEnemy = inspectedEnemyId?.let { result.nextState.gladiatorById(it) }
-        if (curEnemy == null || !curEnemy.isAlive) {
-            inspectedEnemyId = null
-        }
 
         val telegraph = result.events.filterIsInstance<BattleEvent.TelegraphWarning>().firstOrNull()
         val needleCrit = result.events.filterIsInstance<BattleEvent.AttackResolved>().firstOrNull { it.needleEyeBypass }
         val destroyed = result.events.filterIsInstance<BattleEvent.ObstacleDestroyed>().firstOrNull()
+        val defeated = result.events.filterIsInstance<BattleEvent.UnitDefeated>().firstOrNull()
         val collision = result.events.filterIsInstance<BattleEvent.CollisionOccurred>().firstOrNull()
         val mahtisae = result.events.filterIsInstance<BattleEvent.RunolauluStarted>().firstOrNull { it.verseLevel >= 3 }
 
@@ -445,6 +466,10 @@ class BattleController(context: Context? = null) {
             telegraph != null -> {
                 activeBannerText = telegraph.summaryEn
                 activeBannerIsTelegraph = true
+            }
+            defeated != null -> {
+                activeBannerText = defeated.summaryEn
+                activeBannerIsTelegraph = false
             }
             needleCrit != null -> {
                 activeBannerText = needleCrit.summaryEn
@@ -484,7 +509,7 @@ class BattleController(context: Context? = null) {
     fun computeCurrentLoSPreview(): LoSResult? {
         val selId = selectedGladiatorId ?: return null
         val sel = battleState.gladiatorById(selId) ?: return null
-        val targetId = playerOrders[selId]?.targetUnitId ?: inspectedEnemyId ?: return null
+        val targetId = playerOrders[selId]?.targetUnitId ?: inspectedUnitId ?: return null
         val target = battleState.gladiatorById(targetId) ?: return null
         if (!target.isAlive || target.team == sel.team) return null
         return LineOfSight.evaluate(sel.position, target.position, battleState.arena, battleState.config)
@@ -493,7 +518,7 @@ class BattleController(context: Context? = null) {
     fun computeCombatPreview(): CombatPreview? {
         val selId = selectedGladiatorId ?: return null
         val sel = battleState.gladiatorById(selId) ?: return null
-        val enemyId = playerOrders[selId]?.targetUnitId ?: inspectedEnemyId ?: return null
+        val enemyId = playerOrders[selId]?.targetUnitId ?: inspectedUnitId ?: return null
         val enemy = battleState.gladiatorById(enemyId) ?: return null
         if (!enemy.isAlive || enemy.team == sel.team) return null
 
@@ -517,7 +542,7 @@ class BattleController(context: Context? = null) {
         return RenderSnapshot(
             battleState = battleState,
             selectedGladiatorId = selId,
-            targetedUnitId = selOrder?.targetUnitId ?: inspectedEnemyId,
+            targetedUnitId = selOrder?.targetUnitId ?: inspectedUnitId,
             targetedGroundCell = selOrder?.targetCell,
             aoeRadiusSubCells = selAb?.aoeRadiusSubCells ?: 0,
             selectedAbilityRangeSubCells = effectiveReach,
@@ -526,38 +551,32 @@ class BattleController(context: Context? = null) {
         )
     }
 
-    private fun createInitialBattleState(): BattleState {
+    private fun buildBattleStateFromDynasty(isLeague: Boolean): BattleState {
         val arena = arenas[selectedArenaIndex.coerceIn(arenas.indices)]
         val arenaConfig = config.copy(
             majorGridWidth = arena.majorGridWidth,
             majorGridHeight = arena.majorGridHeight
         )
-        val count = matchSize.count
+        val activeRoster = dynasty.activeGladiators().ifEmpty { dynasty.roster.take(1) }
+        val count = if (isLeague) activeRoster.size.coerceIn(1, 3) else matchSize.count.coerceAtMost(activeRoster.size).coerceAtLeast(1)
 
         val players = (0 until count).map { i ->
-            val slot = playerSquad[i]
-            GladiatorFactory.create(
-                id = "p_${i + 1}",
-                name = slot.name,
-                raceId = slot.raceId,
-                classId = slot.classId,
+            GladiatorFactory.fromRoster(
+                battleId = "p_${i + 1}",
+                member = activeRoster[i],
                 team = TeamSide.PLAYER,
-                position = arena.playerSpawns[i],
-                loadout = slot.loadout
+                position = arena.playerSpawns[i % arena.playerSpawns.size],
+                legacies = dynasty.legacies
             )
         }
-        val enemies = (0 until count).map { i ->
-            val slot = enemySquad[i]
-            GladiatorFactory.create(
-                id = "e_${i + 1}",
-                name = slot.name,
-                raceId = slot.raceId,
-                classId = slot.classId,
-                team = TeamSide.ENEMY,
-                position = arena.enemySpawns[i],
-                loadout = slot.loadout
-            )
-        }
+        val rivalName = if (isLeague) dynastyManager.nextLeagueRival(dynasty).name else "Challenger"
+        val enemies = dynastyManager.generateDivisionOpponentSquad(
+            division = dynasty.division,
+            rivalName = rivalName,
+            count = count,
+            spawns = arena.enemySpawns,
+            rng = rng
+        )
         return BattleState(
             turnNumber = 1,
             arena = arena,

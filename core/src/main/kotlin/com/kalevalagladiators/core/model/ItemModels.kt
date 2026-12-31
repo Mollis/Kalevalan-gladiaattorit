@@ -1,13 +1,20 @@
 package com.kalevalagladiators.core.model
 
 import kotlinx.serialization.Serializable
+import kotlin.math.roundToInt
 
 @Serializable
-enum class EquipSlot {
-    WEAPON,
-    OFFHAND,
-    ARMOR,
-    SCROLL
+enum class EquipSlot(val labelEn: String, val flavorFi: String) {
+    WEAPON("Weapon", "Ase"),
+    OFFHAND("Off-Hand", "Kilpi / Fokus"),
+    HELMET("Helmet", "Kypärä"),
+    CHEST("Chest", "Haarniska"),
+    LEGS("Legs", "Housut"),
+    BOOTS("Boots", "Kengät"),
+    SCROLL("Scroll", "Käärö");
+
+    val isClothingArmor: Boolean
+        get() = this == HELMET || this == CHEST || this == LEGS || this == BOOTS
 }
 
 @Serializable
@@ -40,7 +47,7 @@ data class ItemDefinition(
     val bonusHp: Int = 0,
     val bonusArmor: Int = 0,
     val bonusDamage: Int = 0,
-    val bonusVaki: Int = 0,
+    val bonusVaki: Int = 0, // Väkijuoma max pool bonus
     val bonusWeight: Int = 0,
     val moveDeltaSubCells: Int = 0,
     val bonusReachSubCells: Int = 0,
@@ -55,124 +62,168 @@ data class ItemDefinition(
 data class EquipmentLoadout(
     val weaponId: String? = null,
     val offhandId: String? = null,
-    val armorId: String? = null,
+    val helmetId: String? = null,
+    val chestId: String? = null,
+    val legsId: String? = null,
+    val bootsId: String? = null,
     val scrollId: String? = null
 ) {
-    fun equippedItemIds(): List<String> = listOfNotNull(weaponId, offhandId, armorId, scrollId)
+    fun equippedItemIds(): List<String> =
+        listOfNotNull(weaponId, offhandId, helmetId, chestId, legsId, bootsId, scrollId)
+
+    fun totalGearGoldValue(): Int =
+        equippedItemIds().mapNotNull { ItemCatalog.byId[it]?.priceGold }.sum()
 
     fun withSlot(slot: EquipSlot, itemId: String?): EquipmentLoadout = when (slot) {
         EquipSlot.WEAPON -> copy(weaponId = itemId)
         EquipSlot.OFFHAND -> copy(offhandId = itemId)
-        EquipSlot.ARMOR -> copy(armorId = itemId)
+        EquipSlot.HELMET -> copy(helmetId = itemId)
+        EquipSlot.CHEST -> copy(chestId = itemId)
+        EquipSlot.LEGS -> copy(legsId = itemId)
+        EquipSlot.BOOTS -> copy(bootsId = itemId)
         EquipSlot.SCROLL -> copy(scrollId = itemId)
     }
 
     fun getSlot(slot: EquipSlot): String? = when (slot) {
         EquipSlot.WEAPON -> weaponId
         EquipSlot.OFFHAND -> offhandId
-        EquipSlot.ARMOR -> armorId
+        EquipSlot.HELMET -> helmetId
+        EquipSlot.CHEST -> chestId
+        EquipSlot.LEGS -> legsId
+        EquipSlot.BOOTS -> bootsId
         EquipSlot.SCROLL -> scrollId
     }
 }
 
 /**
- * Milestone 2 Shop & Item Catalog.
- * Includes:
- *  - 15 Armors: 3 Weights (Light, Medium, Heavy) x 5 Tiers (Cloth Rag -> Willow -> Carved Wood -> Mythic Weave -> Mahti)
- *  - Weapons across 1H Short, 2H Long, Bows, and Rune Staves
- *  - Shields & Off-hand Kantele/Rune Focuses
- *  - Buyable Spell / Runolaulu Scrolls
+ * Milestone 3 Shop & Item Catalog:
+ *  - 4 Wearable Armor Slots (Helmet, Chest, Legs, Boots) x 3 Weights (Light, Medium, Heavy) x 5 Kalevala Tiers
+ *    (Cloth Rag / Kangasriepu -> Willow / Pajupanssari -> Carved Wood / Työstetty puupanssari -> Mythic Weave / Myyttinen riepu -> Mahti)
+ *  - Weapons (1H Short, 2H Long, Bows, Rune Staves)
+ *  - Off-Hands (Shields & Kantele Focus)
+ *  - Spell / Runolaulu Scrolls
  */
 object ItemCatalog {
 
-    private fun buildArmorItems(): List<ItemDefinition> {
-        val result = ArrayList<ItemDefinition>(15)
+    private fun buildClothingArmorItems(): List<ItemDefinition> {
+        val result = ArrayList<ItemDefinition>(60)
 
-        // (tier, basePrice, lightArmor, medArmor, heavyArmor, bonusHpBase, specialMagicPct, specialVaki)
-        data class TierSpec(
+        data class TierBase(
             val tier: ItemTier,
-            val basePrice: Int,
-            val lightArmor: Int,
-            val medArmor: Int,
-            val heavyArmor: Int,
-            val baseHp: Int,
+            val chestBasePrice: Int,
+            val chestLightArmor: Int,
+            val chestMedArmor: Int,
+            val chestHeavyArmor: Int,
+            val chestBaseHp: Int,
             val magicPct: Float,
             val vakiBonus: Int
         )
 
-        val specs = listOf(
-            TierSpec(ItemTier.T1_CLOTH_RAG, 90, lightArmor = 1, medArmor = 2, heavyArmor = 3, baseHp = 2, magicPct = 0f, vakiBonus = 0),
-            TierSpec(ItemTier.T2_WILLOW, 180, lightArmor = 2, medArmor = 3, heavyArmor = 5, baseHp = 5, magicPct = 0f, vakiBonus = 1),
-            TierSpec(ItemTier.T3_CARVED_WOOD, 320, lightArmor = 3, medArmor = 5, heavyArmor = 7, baseHp = 9, magicPct = 0.05f, vakiBonus = 2),
-            TierSpec(ItemTier.T4_MYTHIC_WEAVE, 540, lightArmor = 4, medArmor = 6, heavyArmor = 9, baseHp = 14, magicPct = 0.10f, vakiBonus = 4),
-            TierSpec(ItemTier.T5_MAHTI, 860, lightArmor = 6, medArmor = 8, heavyArmor = 11, baseHp = 20, magicPct = 0.15f, vakiBonus = 6)
+        val tiers = listOf(
+            TierBase(ItemTier.T1_CLOTH_RAG, 80, 1, 2, 3, 2, 0f, 0),
+            TierBase(ItemTier.T2_WILLOW, 160, 2, 3, 4, 5, 0.02f, 1),
+            TierBase(ItemTier.T3_CARVED_WOOD, 290, 3, 4, 6, 8, 0.04f, 2),
+            TierBase(ItemTier.T4_MYTHIC_WEAVE, 480, 4, 5, 8, 12, 0.07f, 3),
+            TierBase(ItemTier.T5_MAHTI, 760, 5, 7, 10, 18, 0.10f, 5)
         )
 
-        for (s in specs) {
-            // LIGHT: agile, +move or +Väki/magic, light weight
-            result.add(
-                ItemDefinition(
-                    id = "armor_light_t${s.tier.tierNum}",
-                    nameKey = "item.armor_light_t${s.tier.tierNum}",
-                    displayNameEn = "Light ${s.tier.labelEn}",
-                    flavorFi = "Kevyt ${s.tier.flavorFi}",
-                    slot = EquipSlot.ARMOR,
-                    tier = s.tier,
-                    armorWeight = ArmorWeight.LIGHT,
-                    priceGold = s.basePrice,
-                    bonusHp = s.baseHp,
-                    bonusArmor = s.lightArmor,
-                    bonusVaki = s.vakiBonus + 1,
-                    bonusWeight = 0,
-                    moveDeltaSubCells = if (s.tier.tierNum >= 4) 1 else 0,
-                    magicDamageBonusPct = s.magicPct,
-                    descriptionEn = "Tier ${s.tier.tierNum} Light armor (${s.tier.flavorFi}). Nimble footing with Väki/magic resonance."
-                )
-            )
-            // MEDIUM: balanced protection & steady movement
-            result.add(
-                ItemDefinition(
-                    id = "armor_medium_t${s.tier.tierNum}",
-                    nameKey = "item.armor_medium_t${s.tier.tierNum}",
-                    displayNameEn = "Medium ${s.tier.labelEn}",
-                    flavorFi = "Keski ${s.tier.flavorFi}",
-                    slot = EquipSlot.ARMOR,
-                    tier = s.tier,
-                    armorWeight = ArmorWeight.MEDIUM,
-                    priceGold = (s.basePrice * 1.15f).toInt(),
-                    bonusHp = s.baseHp + 4,
-                    bonusArmor = s.medArmor,
-                    bonusVaki = s.vakiBonus / 2,
-                    bonusWeight = 2,
-                    moveDeltaSubCells = 0,
-                    magicDamageBonusPct = s.magicPct * 0.5f,
-                    descriptionEn = "Tier ${s.tier.tierNum} Medium armor (${s.tier.flavorFi}). Balanced defense and collision poise."
-                )
-            )
-            // HEAVY: peak armor & collision weight, -1 move on lower tiers
-            result.add(
-                ItemDefinition(
-                    id = "armor_heavy_t${s.tier.tierNum}",
-                    nameKey = "item.armor_heavy_t${s.tier.tierNum}",
-                    displayNameEn = "Heavy ${s.tier.labelEn}",
-                    flavorFi = "Raskas ${s.tier.flavorFi}",
-                    slot = EquipSlot.ARMOR,
-                    tier = s.tier,
-                    armorWeight = ArmorWeight.HEAVY,
-                    priceGold = (s.basePrice * 1.30f).toInt(),
-                    bonusHp = s.baseHp + 9,
-                    bonusArmor = s.heavyArmor,
-                    bonusWeight = 4 + s.tier.tierNum,
-                    moveDeltaSubCells = if (s.tier.tierNum >= 5) 0 else -1,
-                    descriptionEn = "Tier ${s.tier.tierNum} Heavy armor (${s.tier.flavorFi}). Maximum armor & collision knockdown mass."
-                )
-            )
+        data class SlotSpec(
+            val slot: EquipSlot,
+            val idPrefix: String,
+            val pieceNameEn: String,
+            val pieceNameFi: String,
+            val priceScale: Float,
+            val armorScale: Float,
+            val hpScale: Float,
+            val weightScale: Float
+        )
+
+        val slotSpecs = listOf(
+            SlotSpec(EquipSlot.HELMET, "helm", "Helm", "Kypärä", 0.65f, 0.55f, 0.55f, 0.45f),
+            SlotSpec(EquipSlot.CHEST, "chest", "Armor", "Haarniska", 1.00f, 1.00f, 1.00f, 1.00f),
+            SlotSpec(EquipSlot.LEGS, "legs", "Greaves", "Housut", 0.75f, 0.70f, 0.70f, 0.65f),
+            SlotSpec(EquipSlot.BOOTS, "boots", "Boots", "Kengät", 0.60f, 0.45f, 0.45f, 0.40f)
+        )
+
+        for (sp in slotSpecs) {
+            for (t in tiers) {
+                for (w in ArmorWeight.entries) {
+                    val weightPriceMult = when (w) {
+                        ArmorWeight.LIGHT -> 1.00f
+                        ArmorWeight.MEDIUM -> 1.15f
+                        ArmorWeight.HEAVY -> 1.30f
+                    }
+                    val baseArmor = when (w) {
+                        ArmorWeight.LIGHT -> t.chestLightArmor
+                        ArmorWeight.MEDIUM -> t.chestMedArmor
+                        ArmorWeight.HEAVY -> t.chestHeavyArmor
+                    }
+                    val armor = (baseArmor * sp.armorScale).roundToInt().coerceAtLeast(1)
+                    val hp = ((t.chestBaseHp + when (w) {
+                        ArmorWeight.LIGHT -> 0
+                        ArmorWeight.MEDIUM -> 2
+                        ArmorWeight.HEAVY -> 5
+                    }) * sp.hpScale).roundToInt().coerceAtLeast(1)
+
+                    val weight = when (w) {
+                        ArmorWeight.LIGHT -> 0
+                        ArmorWeight.MEDIUM -> (2 * sp.weightScale).roundToInt().coerceAtLeast(1)
+                        ArmorWeight.HEAVY -> ((3 + t.tier.tierNum) * sp.weightScale).roundToInt().coerceAtLeast(1)
+                    }
+
+                    // Boots affect movement speed! Light high-tier boots give +1 Move; Heavy chest/boots can give -1 Move on low tiers
+                    val moveDelta = when {
+                        sp.slot == EquipSlot.BOOTS && w == ArmorWeight.LIGHT && t.tier.tierNum >= 2 -> 1
+                        sp.slot == EquipSlot.BOOTS && w == ArmorWeight.MEDIUM && t.tier.tierNum >= 5 -> 1
+                        sp.slot == EquipSlot.CHEST && w == ArmorWeight.HEAVY && t.tier.tierNum <= 3 -> -1
+                        else -> 0
+                    }
+
+                    // Helmet & Light pieces boost Väkijuoma & Magic power
+                    val vakiBonus = when {
+                        w == ArmorWeight.LIGHT -> t.vakiBonus + (if (sp.slot == EquipSlot.HELMET) 2 else 1)
+                        w == ArmorWeight.MEDIUM && sp.slot == EquipSlot.HELMET -> (t.vakiBonus / 2) + 1
+                        else -> 0
+                    }
+                    val magicPct = when (w) {
+                        ArmorWeight.LIGHT -> t.magicPct * (if (sp.slot == EquipSlot.HELMET) 1.25f else 0.75f)
+                        ArmorWeight.MEDIUM -> t.magicPct * 0.4f
+                        ArmorWeight.HEAVY -> 0f
+                    }
+                    val critBonus = if (sp.slot == EquipSlot.BOOTS && w == ArmorWeight.LIGHT && t.tier.tierNum >= 3) {
+                        0.03f * (t.tier.tierNum - 2)
+                    } else 0f
+
+                    val price = (t.chestBasePrice * sp.priceScale * weightPriceMult).roundToInt()
+                    val id = "${sp.idPrefix}_${w.name.lowercase()}_t${t.tier.tierNum}"
+
+                    result.add(
+                        ItemDefinition(
+                            id = id,
+                            nameKey = "item.$id",
+                            displayNameEn = "${w.labelEn} ${t.tier.labelEn} ${sp.pieceNameEn}",
+                            flavorFi = "${w.labelEn} ${t.tier.flavorFi} (${sp.pieceNameFi})",
+                            slot = sp.slot,
+                            tier = t.tier,
+                            armorWeight = w,
+                            priceGold = price,
+                            bonusHp = hp,
+                            bonusArmor = armor,
+                            bonusVaki = vakiBonus,
+                            bonusWeight = weight,
+                            moveDeltaSubCells = moveDelta,
+                            bonusCritChance = critBonus,
+                            magicDamageBonusPct = magicPct,
+                            descriptionEn = "Tier ${t.tier.tierNum} ${w.labelEn} ${sp.pieceNameEn.lowercase()} (${t.tier.flavorFi})."
+                        )
+                    )
+                }
+            }
         }
         return result
     }
 
     private fun buildWeapons(): List<ItemDefinition> = listOf(
-        // Short 1H Melee
         ItemDefinition(
             id = "wpn_kaleva_puukko",
             nameKey = "item.wpn_kaleva_puukko",
@@ -199,7 +250,6 @@ object ItemCatalog {
             bonusCritChance = 0.08f,
             descriptionEn = "Master-forged 1H sword: +6 Dmg, +8% Crit."
         ),
-        // Long 2H Melee
         ItemDefinition(
             id = "wpn_bear_spear",
             nameKey = "item.wpn_bear_spear",
@@ -227,7 +277,6 @@ object ItemCatalog {
             bonusCritChance = 0.10f,
             descriptionEn = "Legendary 2H axe: +11 Dmg, +10% Crit, +3 Collision Weight."
         ),
-        // Bows
         ItemDefinition(
             id = "wpn_tapio_yew_bow",
             nameKey = "item.wpn_tapio_yew_bow",
@@ -241,7 +290,6 @@ object ItemCatalog {
             bonusCritChance = 0.12f,
             descriptionEn = "Precision bow built for Needle-Eye shots: +5 Dmg, +12% Crit."
         ),
-        // Rune Staves
         ItemDefinition(
             id = "wpn_birch_rune_staff",
             nameKey = "item.wpn_birch_rune_staff",
@@ -254,7 +302,7 @@ object ItemCatalog {
             bonusDamage = 2,
             bonusVaki = 4,
             magicDamageBonusPct = 0.10f,
-            descriptionEn = "Channeler's staff: +10% Magic Damage, +4 Max Väki."
+            descriptionEn = "Channeler's staff: +10% Magic Damage, +4 Max Väkijuoma."
         ),
         ItemDefinition(
             id = "wpn_sampo_scepter",
@@ -268,7 +316,7 @@ object ItemCatalog {
             bonusDamage = 4,
             bonusVaki = 8,
             magicDamageBonusPct = 0.22f,
-            descriptionEn = "Mythic catalyst: +22% Magic Damage, +8 Max Väki."
+            descriptionEn = "Mythic catalyst: +22% Magic Damage, +8 Max Väkijuoma."
         )
     )
 
@@ -308,7 +356,7 @@ object ItemCatalog {
             priceGold = 420,
             bonusVaki = 6,
             magicDamageBonusPct = 0.12f,
-            descriptionEn = "Väinämöinen-style kantele focus: +12% Magic Damage, +6 Max Väki."
+            descriptionEn = "Väinämöinen-style kantele focus: +12% Magic Damage, +6 Max Väkijuoma."
         )
     )
 
@@ -355,7 +403,7 @@ object ItemCatalog {
             tier = ItemTier.T3_CARVED_WOOD,
             priceGold = 250,
             grantedAbilityId = AbilityId.FORGE_FLAME_AOE,
-            descriptionEn = "Teaches Ilmarinen's Spark (AoE fire blast, damages destructible cover)."
+            descriptionEn = "Teaches Ilmarinen's Spark (AoE fire blast, shatters destructible cover)."
         ),
         ItemDefinition(
             id = "scr_thunder_mahtisae",
@@ -370,6 +418,6 @@ object ItemCatalog {
         )
     )
 
-    val allItems: List<ItemDefinition> = buildArmorItems() + buildWeapons() + buildOffhands() + buildScrolls()
+    val allItems: List<ItemDefinition> = buildClothingArmorItems() + buildWeapons() + buildOffhands() + buildScrolls()
     val byId: Map<String, ItemDefinition> = allItems.associateBy { it.id }
 }
